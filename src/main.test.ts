@@ -22,6 +22,32 @@ const catalog = {
     corootIntegration,
     futureTypeEntry,
   ],
+  solutions: [
+    {
+      name: 'analytics',
+      displayName: 'Analytics Stack',
+      description: 'A reusable multi-extension analytics solution.',
+      requirements: [
+        {
+          id: 'object-storage',
+          displayName: 'S3 object storage',
+          capability: 'object-storage.s3',
+          satisfiers: [
+            {
+              extensionRef: { type: 'provider', name: 'provider-percona-server-mongodb' },
+            },
+          ],
+        },
+      ],
+      components: [
+        {
+          id: 'engine',
+          displayName: 'Analytics engine',
+          extensionRef: { type: 'provider', name: 'provider-percona-server-mongodb' },
+        },
+      ],
+    },
+  ],
 };
 
 const jsonResponse = (body: unknown) =>
@@ -57,6 +83,14 @@ beforeEach(() => {
 });
 
 describe('Hub page with integrations', () => {
+  it('shows a reusable solution and its install plan', async () => {
+    renderHub('');
+    fireEvent.click(await screen.findByTestId('plugin-hub-solution-analytics'));
+    expect(await screen.findByText('Requirements')).toBeTruthy();
+    expect(screen.getByText('object-storage.s3')).toBeTruthy();
+    expect(screen.getByText('Install plan')).toBeTruthy();
+  }, 15000);
+
   it('shows an Integrations tab with its count', async () => {
     renderHub('');
     await screen.findByText('Prometheus');
