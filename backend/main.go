@@ -835,6 +835,7 @@ func main() {
 	mux.HandleFunc("GET /api/icon/{key}", icons.serve)
 	mux.HandleFunc("GET /api/compatibility", makeCompatibilityHandler(cache, clusterCRDGetter))
 	registerInstallerRoutes(mux, inst, cache)
+	registerSolutionRoutes(mux, inst, cache)
 
 	port := listenPort()
 	log.Printf("plugin-hub backend listening on :%s (hub: %s, everest: %s, cache TTL: %s, installer: %t)",

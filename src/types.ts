@@ -129,6 +129,33 @@ export interface CatalogSolution {
   components: SolutionComponent[];
 }
 
+export interface SolutionPlanRequest {
+  solution: string;
+  requirements?: Record<string, string>;
+  components?: Record<string, boolean>;
+}
+
+export interface SolutionPlanStep {
+  id: string;
+  kind: 'requirement' | 'component' | string;
+  displayName: string;
+  description?: string;
+  extension?: SolutionExtensionRef;
+  status: string;
+  action?: InstallerAction;
+  version?: string;
+  currentVersion?: string;
+  release?: string;
+  namespace?: string;
+  message?: string;
+}
+
+export interface SolutionPlanResponse {
+  solution: string;
+  steps: SolutionPlanStep[];
+  blockers?: string[];
+}
+
 export interface ChartChannel {
   ref?: string;
   // The channel head, the newest release; `head` repeats it in indexes that

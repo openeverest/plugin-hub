@@ -10,6 +10,8 @@ import type {
   InstallerActionOptions,
   InstallerStatus,
   ReleaseInfo,
+  SolutionPlanRequest,
+  SolutionPlanResponse,
   SummaryResponse,
   UninstallPreflight,
 } from './types';
@@ -96,6 +98,22 @@ export async function runInstallerAction(
     throw new InstallerError(body?.error || `HTTP ${res.status}`, body?.incompatible === true);
   }
   return body as ReleaseInfo;
+}
+
+export async function fetchSolutionPlan(
+  solution: string,
+  selections: Omit<SolutionPlanRequest, 'solution'>,
+): Promise<SolutionPlanResponse> {
+  const res = await pluginFetch('/api/solutions/plan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ solution, ...selections }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(body?.error || `HTTP ${res.status}`);
+  }
+  return body as SolutionPlanResponse;
 }
 
 // runSelfUpdate updates plugin-hub itself, by default to the newest release it
