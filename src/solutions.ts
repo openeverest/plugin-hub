@@ -24,6 +24,9 @@ export interface SolutionPlanItem {
   missing: boolean;
   optional: boolean;
   duplicate: boolean;
+  status?: string;
+  version?: string;
+  message?: string;
 }
 
 export const EXISTING_REQUIREMENT = 'existing';
