@@ -8,10 +8,12 @@
 //     out get neither: the endpoints refuse every request and the pod has no
 //     Kubernetes rights to install anything anyway. The binary itself fails
 //     closed when the variable is unset.
-//  2. Per-request admin check. The caller's token is forwarded to the core
-//     /v1/permissions endpoint; only users allowed to create plugins (the
-//     admin role by default) may install or upgrade. Core validates the token,
-//     so the plugin never trusts client-supplied identity.
+//  2. Per-request admin check. The caller's token is forwarded to core's
+//     self-access reviews (POST /v1/self-access-reviews, falling back to
+//     /v1/permissions on cores that can't answer them); only users allowed to
+//     create plugins cluster-wide (the admin role by default) may install or
+//     upgrade. Core validates the token, so the plugin never trusts
+//     client-supplied identity.
 //
 // The client sends {type, name}, and optionally a version, which must be a
 // release of the entry's catalog channel. The chart reference, release name
@@ -28,7 +30,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,13 +161,143 @@ type callerIdentity struct {
 	canAdmin bool
 }
 
-// resolveCaller asks core who the caller is and whether they may install
-// plugins. Any failure (missing token, core unreachable, unexpected status)
-// is treated as "not allowed".
+// resolveCaller asks core whether the caller may install plugins. Core
+// validates the token. A missing, rejected or unprivileged token is "not
+// allowed"; any failure, including a core that can answer neither check, is
+// "not allowed" and reported.
 func resolveCaller(authHeader string) (callerIdentity, error) {
 	if authHeader == "" {
 		return callerIdentity{}, nil
 	}
+	canAdmin, err := reviewCreatePlugin(authHeader, clusterName())
+	if err == nil {
+		return callerIdentity{subject: callerSubject(authHeader, ""), canAdmin: canAdmin}, nil
+	}
+	if !errors.Is(err, errReviewUnsupported) {
+		return callerIdentity{}, err
+	}
+	id, err := legacyPermissions(authHeader)
+	if errors.Is(err, errPermissionsGone) {
+		// Fail closed: nobody is an admin until core can say who is.
+		return callerIdentity{}, errors.New("OpenEverest core supports neither createPlugin " +
+			"self-access reviews nor GET /v1/permissions, so no caller can be authorized")
+	}
+	if err != nil {
+		return callerIdentity{}, err
+	}
+	id.subject = callerSubject(authHeader, id.subject)
+	return id, nil
+}
+
+// installReviewID matches the single item of the install review.
+const installReviewID = "install"
+
+var (
+	// errReviewUnsupported means core can't answer the createPlugin review:
+	// it predates self-access reviews or the createPlugin pseudo-operation.
+	errReviewUnsupported = errors.New("core does not answer createPlugin self-access reviews")
+	// errPermissionsGone means core no longer serves GET /v1/permissions.
+	errPermissionsGone = errors.New("core does not serve GET /v1/permissions")
+)
+
+type selfAccessReviewItem struct {
+	ID        string            `json:"id"`
+	Operation string            `json:"operation"`
+	Params    map[string]string `json:"params,omitempty"`
+}
+
+type selfAccessReviewError struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+	Field   string `json:"field,omitempty"`
+}
+
+type selfAccessReviewAnswer struct {
+	ID       string                 `json:"id"`
+	Decision string                 `json:"decision,omitempty"`
+	Scope    string                 `json:"scope,omitempty"`
+	Error    *selfAccessReviewError `json:"error,omitempty"`
+}
+
+// reviewCreatePlugin asks core's self-access reviews whether the caller may
+// create every plugin in the cluster: one createPlugin item that binds the
+// cluster and leaves the name out, so core answers a scope. Only "all" is
+// the cluster-wide grant installing arbitrary catalog charts needs; "some"
+// and "none", like a denial, are not. It returns errReviewUnsupported when
+// core can't answer the item, so the caller falls back to /v1/permissions.
+func reviewCreatePlugin(authHeader, cluster string) (bool, error) {
+	body, err := json.Marshal(map[string]any{"items": []selfAccessReviewItem{{
+		ID:        installReviewID,
+		Operation: "createPlugin",
+		Params:    map[string]string{"cluster": cluster},
+	}}})
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequest(http.MethodPost, everestAPIURL()+"/v1/self-access-reviews", bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", authHeader)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: everestCallTimeout}).Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return false, errReviewUnsupported
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return false, nil
+	case resp.StatusCode == http.StatusTooManyRequests:
+		if after := resp.Header.Get("Retry-After"); after != "" {
+			return false, fmt.Errorf("self-access review rate limited, retry after %s seconds", after)
+		}
+		return false, errors.New("self-access review rate limited")
+	case resp.StatusCode/100 != 2:
+		return false, fmt.Errorf("self-access review returned status %d", resp.StatusCode)
+	}
+	var review struct {
+		Items []selfAccessReviewAnswer `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&review); err != nil {
+		return false, fmt.Errorf("decode self-access review: %w", err)
+	}
+	for _, answer := range review.Items {
+		if answer.ID == installReviewID {
+			return evaluateInstallReview(answer)
+		}
+	}
+	return false, errors.New("self-access review did not answer the install item")
+}
+
+// evaluateInstallReview reads the answer to the createPlugin item.
+func evaluateInstallReview(answer selfAccessReviewAnswer) (bool, error) {
+	if answer.Scope != "" {
+		return answer.Scope == "all", nil
+	}
+	if answer.Decision != "error" {
+		// A bound decision ("denied", or anything else core answers for an
+		// item that leaves the name out) is not the cluster-wide grant.
+		return false, nil
+	}
+	if answer.Error == nil {
+		return false, errors.New("self-access review answered error without a reason")
+	}
+	// Cores without createPlugin answer the unknown operation NotImplemented;
+	// older ones answer it InvalidRequest.
+	if answer.Error.Field == "operation" &&
+		(answer.Error.Reason == "NotImplemented" || answer.Error.Reason == "InvalidRequest") {
+		return false, errReviewUnsupported
+	}
+	return false, fmt.Errorf("self-access review could not answer (%s): %s", answer.Error.Reason, answer.Error.Message)
+}
+
+// legacyPermissions is the admin check for cores that don't answer the
+// createPlugin review: it reads the caller's policy from GET /v1/permissions.
+func legacyPermissions(authHeader string) (callerIdentity, error) {
 	req, err := http.NewRequest(http.MethodGet, everestAPIURL()+"/v1/permissions", nil)
 	if err != nil {
 		return callerIdentity{}, err
@@ -175,6 +309,9 @@ func resolveCaller(authHeader string) (callerIdentity, error) {
 		return callerIdentity{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return callerIdentity{}, errPermissionsGone
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return callerIdentity{}, nil
 	}
@@ -189,6 +326,43 @@ func resolveCaller(authHeader string) (callerIdentity, error) {
 		return callerIdentity{}, fmt.Errorf("decode permissions: %w", err)
 	}
 	return evaluatePermissions(payload.Enabled, payload.Permissions, clusterName()), nil
+}
+
+// callerSubject names the caller in audit logs: the "sub" claim of the
+// forwarded JWT, else the subject the legacy permissions named, else
+// "unknown". The token's signature is not checked here; core checked it when
+// it answered, and the subject is only logged.
+func callerSubject(authHeader, fallback string) string {
+	if sub := tokenSubject(authHeader); sub != "" {
+		return sub
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "unknown"
+}
+
+// tokenSubject decodes the "sub" claim of a bearer JWT without verifying it.
+func tokenSubject(authHeader string) string {
+	token, ok := strings.CutPrefix(authHeader, "Bearer ")
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Subject string `json:"sub"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return ""
+	}
+	return claims.Subject
 }
 
 // evaluatePermissions mirrors core's install gate (spec 003 §11.1): creating

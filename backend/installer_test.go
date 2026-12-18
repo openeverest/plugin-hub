@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -74,6 +75,194 @@ func TestEvaluatePermissions(t *testing.T) {
 				t.Fatalf("canAdmin = %v, want %v", got.canAdmin, tt.want)
 			}
 		})
+	}
+}
+
+// fakeCore serves the self-access review and permissions endpoints of core,
+// answering 404 for a nil handler, and points the backend at it.
+func fakeCore(t *testing.T, review, permissions http.HandlerFunc) {
+	t.Helper()
+	mux := http.NewServeMux()
+	if review != nil {
+		mux.HandleFunc("POST /v1/self-access-reviews", review)
+	}
+	if permissions != nil {
+		mux.HandleFunc("GET /v1/permissions", permissions)
+	}
+	core := httptest.NewServer(mux)
+	t.Cleanup(core.Close)
+	t.Setenv("EVEREST_API_URL", core.URL)
+}
+
+func reply(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func reviewScope(scope string) string {
+	return `{"items": [{"id": "install", "scope": "` + scope + `"}], "revision": "r1"}`
+}
+
+func reviewError(reason, field string) string {
+	return `{"items": [{"id": "install", "decision": "error", "error": {"reason": "` + reason +
+		`", "message": "unknown operation \"createPlugin\"", "field": "` + field + `"}}]}`
+}
+
+// testJWT is an unsigned JWT carrying sub, enough for the subject decoding.
+func testJWT(sub string) string {
+	enc := base64.RawURLEncoding.EncodeToString
+	return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(`{"sub":"`+sub+`","exp":1}`)) + ".sig"
+}
+
+func TestResolveCaller(t *testing.T) {
+	const (
+		rbacDisabled = `{"enabled": false, "permissions": []}`
+		adminTuples  = `{"enabled": true, "permissions": [["bob", "plugins", "*", "*/*"]]}`
+		readTuples   = `{"enabled": true, "permissions": [["bob", "plugins", "read", "*/*"]]}`
+	)
+	tests := []struct {
+		name        string
+		review      http.HandlerFunc
+		permissions http.HandlerFunc
+		want        bool
+		wantErr     string
+	}{
+		{name: "scope all is admin", review: reply(http.StatusOK, reviewScope("all")), want: true},
+		{name: "scope some is not admin", review: reply(http.StatusOK, reviewScope("some"))},
+		{name: "scope none is not admin", review: reply(http.StatusOK, reviewScope("none"))},
+		{
+			name:   "denied is not admin",
+			review: reply(http.StatusOK, `{"items": [{"id": "install", "decision": "denied"}]}`),
+		},
+		{
+			name:        "NotImplemented operation falls back to permissions, RBAC disabled",
+			review:      reply(http.StatusOK, reviewError("NotImplemented", "operation")),
+			permissions: reply(http.StatusOK, rbacDisabled),
+			want:        true,
+		},
+		{
+			name:        "InvalidRequest operation falls back to permissions, admin tuple",
+			review:      reply(http.StatusOK, reviewError("InvalidRequest", "operation")),
+			permissions: reply(http.StatusOK, adminTuples),
+			want:        true,
+		},
+		{
+			name:        "fallback to permissions without a cluster-wide grant",
+			review:      reply(http.StatusOK, reviewError("NotImplemented", "operation")),
+			permissions: reply(http.StatusOK, readTuples),
+		},
+		{
+			name:        "review endpoint missing falls back to permissions",
+			permissions: reply(http.StatusOK, rbacDisabled),
+			want:        true,
+		},
+		{name: "core answers neither", wantErr: "supports neither"},
+		{name: "review unauthorized", review: reply(http.StatusUnauthorized, `{}`)},
+		{name: "review forbidden", review: reply(http.StatusForbidden, `{}`)},
+		{
+			name:        "fallback unauthorized",
+			permissions: reply(http.StatusUnauthorized, `{}`),
+		},
+		{
+			name:    "other error answers are failures",
+			review:  reply(http.StatusOK, reviewError("NotImplemented", "params.name")),
+			wantErr: "could not answer (NotImplemented)",
+		},
+		{
+			name:    "unavailable is a failure",
+			review:  reply(http.StatusOK, reviewError("Unavailable", "")),
+			wantErr: "could not answer (Unavailable)",
+		},
+		{
+			name: "rate limited",
+			review: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "3")
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			wantErr: "retry after 3 seconds",
+		},
+		{name: "server error", review: reply(http.StatusInternalServerError, `{}`), wantErr: "status 500"},
+		{
+			name:    "item not answered",
+			review:  reply(http.StatusOK, `{"items": []}`),
+			wantErr: "did not answer",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeCore(t, tt.review, tt.permissions)
+			got, err := resolveCaller("Bearer " + testJWT("alice"))
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.False(t, got.canAdmin)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.canAdmin)
+		})
+	}
+}
+
+func TestResolveCallerAsksCreatePluginScope(t *testing.T) {
+	t.Setenv("EVEREST_CLUSTER_NAME", "prod")
+	var got struct {
+		auth string
+		body map[string]any
+	}
+	fakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		got.auth = r.Header.Get("Authorization")
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got.body))
+		reply(http.StatusOK, reviewScope("all"))(w, r)
+	}, func(http.ResponseWriter, *http.Request) {
+		t.Error("permissions must not be read when the review answers")
+	})
+
+	token := testJWT("alice")
+	caller, err := resolveCaller("Bearer " + token)
+	require.NoError(t, err)
+	assert.Equal(t, callerIdentity{subject: "alice", canAdmin: true}, caller)
+	assert.Equal(t, "Bearer "+token, got.auth)
+	// No name: the item asks about every plugin in the cluster.
+	assert.Equal(t, map[string]any{"items": []any{map[string]any{
+		"id": "install", "operation": "createPlugin", "params": map[string]any{"cluster": "prod"},
+	}}}, got.body)
+}
+
+func TestResolveCallerSubject(t *testing.T) {
+	legacy := reply(http.StatusOK, `{"enabled": true, "permissions": [["bob", "plugins", "*", "*/*"]]}`)
+
+	fakeCore(t, nil, legacy)
+	caller, err := resolveCaller("Bearer " + testJWT("alice"))
+	require.NoError(t, err)
+	assert.Equal(t, "alice", caller.subject, "the token's subject wins")
+
+	caller, err = resolveCaller("Bearer opaque-token")
+	require.NoError(t, err)
+	assert.Equal(t, "bob", caller.subject, "the legacy permissions name the subject")
+
+	fakeCore(t, reply(http.StatusOK, reviewScope("all")), nil)
+	caller, err = resolveCaller("Bearer opaque-token")
+	require.NoError(t, err)
+	assert.Equal(t, "unknown", caller.subject)
+
+	caller, err = resolveCaller("")
+	require.NoError(t, err)
+	assert.Equal(t, callerIdentity{}, caller, "no credential, no call to core")
+}
+
+func TestTokenSubject(t *testing.T) {
+	for header, want := range map[string]string{
+		"Bearer " + testJWT("admin"):        "admin",
+		"Bearer " + testJWT("") + "":        "",
+		"Basic " + testJWT("admin"):         "",
+		"Bearer not-a-jwt":                  "",
+		"Bearer a.%%%.c":                    "",
+		"Bearer " + strings.Repeat("x.", 2): "",
+	} {
+		assert.Equal(t, want, tokenSubject(header), header)
 	}
 }
 
@@ -268,11 +457,7 @@ func TestAcknowledgeValues(t *testing.T) {
 }
 
 func TestInstallerActionHandler(t *testing.T) {
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"enabled": false, "permissions": []}`))
-	}))
-	defer core.Close()
-	t.Setenv("EVEREST_API_URL", core.URL)
+	fakeCore(t, reply(http.StatusOK, reviewScope("all")), nil)
 	index, err := json.Marshal(testIndex())
 	require.NoError(t, err)
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -363,11 +548,7 @@ func TestInstallerRecognisesItselfStandalone(t *testing.T) {
 }
 
 func TestInstallerRefusesToModifyItselfAsSubchart(t *testing.T) {
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"enabled": false, "permissions": []}`))
-	}))
-	defer core.Close()
-	t.Setenv("EVEREST_API_URL", core.URL)
+	fakeCore(t, reply(http.StatusOK, reviewScope("all")), nil)
 	index, err := json.Marshal(extensionIndex{Extensions: []extensionSummary{hubEntry()}})
 	require.NoError(t, err)
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

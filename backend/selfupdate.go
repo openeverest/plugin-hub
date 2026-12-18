@@ -504,11 +504,7 @@ func makeSelfUpdateHandler(inst *installer, cache *catalogCache) http.HandlerFun
 		if requested == "" {
 			requested = "newest available"
 		}
-		who := caller.subject
-		if who == "" {
-			who = "an admin"
-		}
-		log.Printf("installer: %s requested a self-update of plugin-hub to %s", who, requested)
+		log.Printf("installer: %s requested a self-update of plugin-hub to %s", caller.subject, requested)
 		ctx, cancel := context.WithTimeout(r.Context(), helmOperationTimeout)
 		defer cancel()
 		info, err := inst.selfUpdate(ctx, index, req.Version)

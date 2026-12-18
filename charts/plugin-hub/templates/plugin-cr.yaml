@@ -22,6 +22,13 @@ spec:
     bundlePath: {{ .Values.plugin.bundlePath | quote }}
     extensionPoints:
       {{- toYaml .Values.plugin.extensionPoints | nindent 6 }}
-  permissions:
-    - verb: read
-      resource: installed-extensions
+  access:
+    delegated:
+      # Core narrows the delegated user token it forwards to the backend to
+      # these permissions. "create plugins" lets the token carry the install
+      # permission the backend asks core about before any Helm operation.
+      permissions:
+        - verb: read
+          resource: installed-extensions
+        - verb: create
+          resource: plugins
