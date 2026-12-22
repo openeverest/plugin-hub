@@ -85,6 +85,50 @@ export interface CatalogEntry {
   compat?: EntryCompatibility;
 }
 
+export interface SolutionExtensionRef {
+  type: ExtensionType;
+  name: string;
+}
+
+export interface SolutionSatisfier {
+  extensionRef: SolutionExtensionRef;
+  default?: boolean;
+  description?: string;
+}
+
+export interface SolutionRequirement {
+  id: string;
+  displayName: string;
+  description?: string;
+  capability: string;
+  resourceKind?: string;
+  satisfiers: SolutionSatisfier[];
+}
+
+export interface SolutionComponent {
+  id: string;
+  displayName: string;
+  description?: string;
+  extensionRef: SolutionExtensionRef;
+  role?: 'required' | 'optional' | 'companion';
+  dependsOn?: string[];
+  requires?: string[];
+}
+
+export interface CatalogSolution {
+  name: string;
+  displayName: string;
+  description: string;
+  icon?: string;
+  license?: string;
+  maturity?: string;
+  categories?: string[];
+  keywords?: string[];
+  maintainers?: Array<{ name?: string; email?: string; github?: string }>;
+  requirements: SolutionRequirement[];
+  components: SolutionComponent[];
+}
+
 export interface ChartChannel {
   ref?: string;
   // The channel head, the newest release; `head` repeats it in indexes that
@@ -203,7 +247,13 @@ export interface UninstallPreflight {
 
 export interface SummaryResponse {
   extensions?: CatalogEntry[];
-  metadata?: { catalogId?: string; generatedAt?: string; totalExtensions?: number };
+  solutions?: CatalogSolution[];
+  metadata?: {
+    catalogId?: string;
+    generatedAt?: string;
+    totalExtensions?: number;
+    totalSolutions?: number;
+  };
   stale?: boolean;
   installedError?: string;
 }

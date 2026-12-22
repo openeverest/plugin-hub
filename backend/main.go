@@ -257,8 +257,8 @@ func (p *iconProxy) register(rawURL string) string {
 	return "api/icon/" + key
 }
 
-// rewriteCatalogBody parses the raw upstream catalog JSON, rewrites every
-// extensions[].icon to a proxy URL, and returns the new bytes. On parse
+// rewriteCatalogBody parses the raw upstream catalog JSON, rewrites extension
+// and solution icons to proxy URLs, and returns the new bytes. On parse
 // failure it returns the original body unchanged so the catalog endpoint
 // stays useful even if the upstream schema drifts.
 func (p *iconProxy) rewriteCatalogBody(body []byte) []byte {
@@ -267,20 +267,22 @@ func (p *iconProxy) rewriteCatalogBody(body []byte) []byte {
 		log.Printf("icon rewrite: parse failed, serving upstream verbatim: %v", err)
 		return body
 	}
-	exts, ok := doc["extensions"].([]any)
-	if !ok {
-		return body
-	}
-	for _, e := range exts {
-		m, ok := e.(map[string]any)
+	for _, listName := range []string{"extensions", "solutions"} {
+		entries, ok := doc[listName].([]any)
 		if !ok {
 			continue
 		}
-		icon, ok := m["icon"].(string)
-		if !ok || icon == "" {
-			continue
+		for _, entry := range entries {
+			m, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			icon, ok := m["icon"].(string)
+			if !ok || icon == "" {
+				continue
+			}
+			m["icon"] = p.register(icon)
 		}
-		m["icon"] = p.register(icon)
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -695,6 +697,10 @@ func makeSummaryHandler(cache *catalogCache, icons *iconProxy) http.HandlerFunc 
 			ext.Icon = icons.register(ext.Icon)
 			out.Extensions = append(out.Extensions, ext)
 		}
+		for _, solution := range index.Solutions {
+			solution.Icon = icons.register(solution.Icon)
+			out.Solutions = append(out.Solutions, solution)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		if stale {
@@ -713,6 +719,7 @@ type extensionIndex struct {
 	Kind       string             `json:"kind"`
 	Metadata   map[string]any     `json:"metadata"`
 	Extensions []extensionSummary `json:"extensions"`
+	Solutions  []solutionSummary  `json:"solutions,omitempty"`
 }
 
 // extensionSummary is intentionally permissive — the upstream shape evolves,
@@ -747,6 +754,50 @@ type extensionSummary struct {
 	InstalledPhase   string         `json:"installedPhase,omitempty"`
 }
 
+type extensionRef struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+type solutionSatisfier struct {
+	ExtensionRef extensionRef `json:"extensionRef"`
+	Default      bool         `json:"default,omitempty"`
+	Description  string       `json:"description,omitempty"`
+}
+
+type solutionRequirement struct {
+	ID           string              `json:"id"`
+	DisplayName  string              `json:"displayName"`
+	Description  string              `json:"description,omitempty"`
+	Capability   string              `json:"capability"`
+	ResourceKind string              `json:"resourceKind,omitempty"`
+	Satisfiers   []solutionSatisfier `json:"satisfiers"`
+}
+
+type solutionComponent struct {
+	ID           string       `json:"id"`
+	DisplayName  string       `json:"displayName"`
+	Description  string       `json:"description,omitempty"`
+	ExtensionRef extensionRef `json:"extensionRef"`
+	Role         string       `json:"role,omitempty"`
+	DependsOn    []string     `json:"dependsOn,omitempty"`
+	Requires     []string     `json:"requires,omitempty"`
+}
+
+type solutionSummary struct {
+	Name         string                `json:"name"`
+	DisplayName  string                `json:"displayName"`
+	Description  string                `json:"description"`
+	Icon         string                `json:"icon"`
+	License      string                `json:"license"`
+	Maturity     string                `json:"maturity,omitempty"`
+	Categories   []string              `json:"categories,omitempty"`
+	Keywords     []string              `json:"keywords,omitempty"`
+	Maintainers  []any                 `json:"maintainers,omitempty"`
+	Requirements []solutionRequirement `json:"requirements"`
+	Components   []solutionComponent   `json:"components"`
+}
+
 // installedExtension is a normalized view of "something currently installed".
 // Type is "plugin" or "provider".
 type installedExtension struct {
@@ -760,6 +811,7 @@ type summaryResponse struct {
 	Kind           string             `json:"kind"`
 	Metadata       map[string]any     `json:"metadata"`
 	Extensions     []extensionSummary `json:"extensions"`
+	Solutions      []solutionSummary  `json:"solutions,omitempty"`
 	Stale          bool               `json:"stale"`
 	InstalledError string             `json:"installedError,omitempty"`
 }

@@ -58,6 +58,7 @@ import { Row } from './components/Row';
 import { Drawer } from './components/Drawer';
 import { MissingEntryDrawer } from './components/MissingEntryDrawer';
 import { NotFoundPage } from './components/NotFoundPage';
+import { Solutions } from './components/Solutions';
 import type {
   CatalogEntry,
   CompatibilityResponse,
@@ -309,6 +310,13 @@ const HubPage = (props: PluginRouteProps): any => {
                   `Could not load installed extensions: ${installedError}. Showing catalog without install status.`
                 )
               : null,
+
+            h(Solutions, {
+              solutions: data?.solutions ?? [],
+              entries,
+              installer,
+              onDone: loadInstalled,
+            }),
 
             h(Toolbar, { filter, counts, onChange: onFilterChange }),
 
