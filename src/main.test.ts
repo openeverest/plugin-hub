@@ -168,12 +168,11 @@ describe('Hub page with integrations', () => {
                 ready: true,
               },
               {
-                selection: 'resource:BackupStorage:data:s3-pending',
+                selection: 'resource:BackupStorage:data:s3-secondary',
                 kind: 'BackupStorage',
                 namespace: 'data',
-                name: 's3-pending',
-                ready: false,
-                message: 'BackupStorage is Pending',
+                name: 's3-secondary',
+                ready: true,
               },
             ],
           },
@@ -189,7 +188,7 @@ describe('Hub page with integrations', () => {
     });
     fireEvent.click(await screen.findByTestId('plugin-hub-solution-analytics'));
     expect(await screen.findByText('BackupStorage data/s3-main')).toBeTruthy();
-    expect(screen.getByText(/BackupStorage data\/s3-pending \(not ready/)).toBeTruthy();
+    expect(screen.getByText('BackupStorage data/s3-secondary')).toBeTruthy();
     expect(screen.getByText('Using BackupStorage data/s3-main')).toBeTruthy();
     expect(screen.getByTestId('plugin-hub-install-solution')).toHaveProperty('disabled', true);
   }, 15000);

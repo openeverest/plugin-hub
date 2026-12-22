@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -209,7 +208,7 @@ func TestBuildSolutionPlanRetriesFailedUpgrade(t *testing.T) {
 	assert.Equal(t, "upgrade", plan.Steps[1].Action)
 }
 
-func backupStorage(namespace, name, class, accepted string) unstructured.Unstructured {
+func backupStorage(namespace, name, storageType string) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "backup.openeverest.io/v1alpha1",
 		"kind":       "BackupStorage",
@@ -217,12 +216,7 @@ func backupStorage(namespace, name, class, accepted string) unstructured.Unstruc
 			"name": name, "namespace": namespace,
 		},
 		"spec": map[string]any{
-			"backupStorageClassRef": map[string]any{"name": class},
-		},
-		"status": map[string]any{
-			"conditions": []any{map[string]any{
-				"type": "Accepted", "status": accepted, "reason": "Pending",
-			}},
+			"type": storageType,
 		},
 	}}
 }
@@ -241,8 +235,8 @@ func TestBuildSolutionPlanDiscoversExistingRequirementIdentity(t *testing.T) {
 		nil,
 		solutionResources{
 			backupStorages: []unstructured.Unstructured{
-				backupStorage("analytics", "s3-main", "s3", string(metav1.ConditionTrue)),
-				backupStorage("analytics", "gcs", "gcs", string(metav1.ConditionTrue)),
+				backupStorage("analytics", "s3-main", "s3"),
+				backupStorage("analytics", "gcs", "gcs"),
 			},
 		},
 		testVersionResolver,
@@ -254,8 +248,8 @@ func TestBuildSolutionPlanDiscoversExistingRequirementIdentity(t *testing.T) {
 	assert.Empty(t, plan.Blockers)
 }
 
-func TestBuildSolutionPlanBlocksMissingOrUnreadyExistingRequirement(t *testing.T) {
-	pending := backupStorage("analytics", "s3-main", "s3", string(metav1.ConditionUnknown))
+func TestBuildSolutionPlanBlocksMissingExistingRequirement(t *testing.T) {
+	existing := backupStorage("analytics", "s3-main", "s3")
 	for _, tc := range []struct {
 		name      string
 		selection string
@@ -267,15 +261,9 @@ func TestBuildSolutionPlanBlocksMissingOrUnreadyExistingRequirement(t *testing.T
 			message: "no existing BackupStorage",
 		},
 		{
-			name:      "selected object is pending",
-			selection: "resource:BackupStorage:analytics:s3-main",
-			resources: solutionResources{backupStorages: []unstructured.Unstructured{pending}},
-			message:   "not ready",
-		},
-		{
 			name:      "selection disappeared",
 			selection: "resource:BackupStorage:analytics:deleted",
-			resources: solutionResources{backupStorages: []unstructured.Unstructured{pending}},
+			resources: solutionResources{backupStorages: []unstructured.Unstructured{existing}},
 			message:   "no longer matches",
 		},
 	} {
@@ -348,4 +336,18 @@ func TestDiscoverRequirementCandidatesMatchesPostgreSQLInstancesByProvider(t *te
 	require.Len(t, candidates, 1)
 	assert.Equal(t, "resource:Instance:data:catalog", candidates[0].Selection)
 	assert.True(t, candidates[0].Ready)
+}
+
+func TestDiscoverRequirementCandidatesTreatsListedBackupStorageAsReady(t *testing.T) {
+	index := solutionTestIndex()
+	candidates := discoverRequirementCandidates(
+		index,
+		index.Solutions[0].Requirements[0],
+		solutionResources{backupStorages: []unstructured.Unstructured{
+			backupStorage("analytics", "s3-main", "s3"),
+		}},
+	)
+	require.Len(t, candidates, 1)
+	assert.True(t, candidates[0].Ready)
+	assert.Empty(t, candidates[0].Message)
 }

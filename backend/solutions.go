@@ -414,14 +414,14 @@ func discoverRequirementCandidates(
 			return nil
 		}
 		for _, item := range resources.backupStorages {
-			class, _, _ := unstructured.NestedString(
-				item.Object, "spec", "backupStorageClassRef", "name",
-			)
-			if class != implementation || item.GetDeletionTimestamp() != nil {
+			storageType, _, _ := unstructured.NestedString(item.Object, "spec", "type")
+			if storageType != implementation || item.GetDeletionTimestamp() != nil {
 				continue
 			}
-			ready, message := conditionReadiness(item, "Accepted", "BackupStorage")
-			candidates = append(candidates, newSolutionPlanResource("BackupStorage", item, ready, message))
+			// BackupStorage has no readiness condition. A successfully listed,
+			// non-terminating object is accepted by the API and usable by a
+			// solution until the provider reports otherwise.
+			candidates = append(candidates, newSolutionPlanResource("BackupStorage", item, true, ""))
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
@@ -483,24 +483,6 @@ func newSolutionPlanResource(
 		Ready:     ready,
 		Message:   message,
 	}
-}
-
-func conditionReadiness(item unstructured.Unstructured, conditionType, resourceKind string) (bool, string) {
-	conditions, _, _ := unstructured.NestedSlice(item.Object, "status", "conditions")
-	for _, raw := range conditions {
-		condition, ok := raw.(map[string]any)
-		if !ok || condition["type"] != conditionType {
-			continue
-		}
-		observed, _ := condition["observedGeneration"].(int64)
-		if condition["status"] == string(metav1.ConditionTrue) &&
-			conditionIsCurrent(item.GetGeneration(), observed) {
-			return true, ""
-		}
-		reason, _ := condition["reason"].(string)
-		return false, fmt.Sprintf("%s is not ready: %s", resourceKind, valueOrPending(reason))
-	}
-	return false, resourceKind + " is Pending; it must be Accepted"
 }
 
 func statusIsCurrent(item unstructured.Unstructured) bool {
