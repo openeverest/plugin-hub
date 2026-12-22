@@ -54,7 +54,7 @@ export interface CatalogEntry {
     };
   };
   install?: {
-    helm?: { namespace?: string; releaseName?: string };
+    helm?: { namespace?: string; releaseName?: string; defaultValues?: Record<string, unknown> };
     prerequisites?: Prerequisite[];
   };
   plugin?: {

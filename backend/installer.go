@@ -49,11 +49,13 @@ import (
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
+	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/kube"
 	"helm.sh/helm/v3/pkg/registry"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	"helm.sh/helm/v3/pkg/strvals"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -425,6 +427,8 @@ type installTarget struct {
 	Releases  []catalogRelease
 	Release   string
 	Namespace string
+	// DefaultValues are the Helm values the catalog installs the chart with.
+	DefaultValues map[string]any
 	// ProviderName is the Provider CR name instances reference via
 	// spec.providerRef.name; it can differ from the catalog name.
 	ProviderName string
@@ -449,8 +453,9 @@ func resolveTarget(index extensionIndex, extType, name string) (installTarget, e
 func targetFromEntry(ext extensionSummary) (installTarget, error) {
 	var install struct {
 		Helm struct {
-			ReleaseName string `json:"releaseName"`
-			Namespace   string `json:"namespace"`
+			ReleaseName   string         `json:"releaseName"`
+			Namespace     string         `json:"namespace"`
+			DefaultValues map[string]any `json:"defaultValues"`
 		} `json:"helm"`
 	}
 	_, channel, err := decodeChannel(ext)
@@ -470,6 +475,9 @@ func targetFromEntry(ext extensionSummary) (installTarget, error) {
 		Namespace:       install.Helm.Namespace,
 		RootObjectNames: rootObjectNames(ext),
 	}
+	if target.DefaultValues, err = helmValues(install.Helm.DefaultValues); err != nil {
+		return installTarget{}, fmt.Errorf("invalid defaultValues: %w", err)
+	}
 	if target.Release == "" {
 		target.Release = ext.Name
 	}
@@ -483,6 +491,27 @@ func targetFromEntry(ext extensionSummary) (installTarget, error) {
 		}
 	}
 	return target, nil
+}
+
+// helmValues turns a catalog entry's defaultValues into Helm values. A scalar's
+// key is a `--set` path such as "image.tag"; maps are already nested values.
+func helmValues(raw map[string]any) (map[string]any, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	values := map[string]any{}
+	for key, value := range raw {
+		switch v := value.(type) {
+		case map[string]any, []any:
+			values = chartutil.CoalesceTables(values, map[string]any{key: v})
+		default:
+			set := key + "=" + strings.ReplaceAll(fmt.Sprint(v), ",", `\,`)
+			if err := strvals.ParseInto(set, values); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return values, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -647,7 +676,9 @@ func (i *installer) install(ctx context.Context, t installTarget, req actionRequ
 	if err != nil {
 		return releaseInfo{}, err
 	}
-	rel, err := inst.RunWithContext(ctx, ch, vals)
+	// Only on install: an upgrade reuses the release's values, which an admin
+	// may have changed since.
+	rel, err := inst.RunWithContext(ctx, ch, chartutil.CoalesceTables(vals, t.DefaultValues))
 	if err != nil {
 		return releaseInfo{}, err
 	}

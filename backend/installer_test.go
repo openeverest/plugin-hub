@@ -409,6 +409,28 @@ func memoryConfig(t *testing.T) *action.Configuration {
 	}
 }
 
+func TestResolveTargetReadsDefaultValues(t *testing.T) {
+	got, err := targetFromEntry(extensionSummary{
+		Name: "demo", Type: "plugin",
+		Artifacts: map[string]any{"chart": map[string]any{
+			"defaultChannel": "stable",
+			"channels": map[string]any{"stable": map[string]any{
+				"ref": "oci://example.test/charts/demo", "version": "0.1.0",
+			}},
+		}},
+		Install: map[string]any{"helm": map[string]any{"defaultValues": map[string]any{
+			"openeverest":   map[string]any{"enabled": true},
+			"image.tag":     "1,2",
+			"image.enabled": "true",
+		}}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"openeverest": map[string]any{"enabled": true},
+		"image":       map[string]any{"tag": "1,2", "enabled": true},
+	}, got.DefaultValues)
+}
+
 func TestFailedFirstInstallCanBeRetried(t *testing.T) {
 	cfg := memoryConfig(t)
 	target := installTarget{
