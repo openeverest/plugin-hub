@@ -221,6 +221,25 @@ func backupStorage(namespace, name, storageType string) unstructured.Unstructure
 	}}
 }
 
+func backupStorageClassRef(namespace, name, storageClass string) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "backup.openeverest.io/v1alpha1",
+		"kind":       "BackupStorage",
+		"metadata": map[string]any{
+			"name": name, "namespace": namespace, "generation": int64(2),
+		},
+		"spec": map[string]any{
+			"backupStorageClassRef": map[string]any{"name": storageClass},
+		},
+		"status": map[string]any{
+			"conditions": []any{map[string]any{
+				"type": "Accepted", "status": "True",
+				"observedGeneration": int64(2),
+			}},
+		},
+	}}
+}
+
 func TestBuildSolutionPlanDiscoversExistingRequirementIdentity(t *testing.T) {
 	index := solutionTestIndex()
 	selection := "resource:BackupStorage:analytics:s3-main"
@@ -350,4 +369,90 @@ func TestDiscoverRequirementCandidatesTreatsListedBackupStorageAsReady(t *testin
 	require.Len(t, candidates, 1)
 	assert.True(t, candidates[0].Ready)
 	assert.Empty(t, candidates[0].Message)
+}
+
+func TestDiscoverRequirementCandidatesSupportsVersionedBackupStorageShapes(t *testing.T) {
+	index := solutionTestIndex()
+	requirement := index.Solutions[0].Requirements[0]
+	legacy := backupStorageClassRef("analytics", "legacy-s3", "s3")
+	rejected := backupStorageClassRef("analytics", "rejected-s3", "s3")
+	rejected.Object["status"].(map[string]any)["conditions"].([]any)[0].(map[string]any)["status"] = "False"
+	stale := backupStorageClassRef("analytics", "stale-s3", "s3")
+	stale.Object["status"].(map[string]any)["conditions"].([]any)[0].(map[string]any)["observedGeneration"] = int64(1)
+
+	candidates := discoverRequirementCandidates(
+		index,
+		requirement,
+		solutionResources{backupStorages: []unstructured.Unstructured{
+			backupStorage("analytics", "current-s3", "s3"),
+			legacy,
+			rejected,
+			stale,
+			backupStorage("analytics", "gcs", "gcs"),
+		}},
+	)
+	require.Len(t, candidates, 4)
+	assert.True(t, candidates[0].Ready)
+	assert.Equal(t, "resource:BackupStorage:analytics:current-s3", candidates[0].Selection)
+	assert.True(t, candidates[1].Ready)
+	assert.Equal(t, "resource:BackupStorage:analytics:legacy-s3", candidates[1].Selection)
+	assert.False(t, candidates[2].Ready)
+	assert.Equal(t, "resource:BackupStorage:analytics:rejected-s3", candidates[2].Selection)
+	assert.False(t, candidates[3].Ready)
+	assert.Equal(t, "resource:BackupStorage:analytics:stale-s3", candidates[3].Selection)
+}
+
+func TestBuildSolutionPlanBlocksComponentsWithCrossNamespacePrerequisites(t *testing.T) {
+	index := solutionTestIndex()
+	index.Extensions[0].Provider = map[string]any{
+		"providerName":     "provider-storage",
+		"supportedEngines": []any{"postgresql"},
+	}
+	index.Solutions[0].Requirements = append(index.Solutions[0].Requirements, solutionRequirement{
+		ID:           "postgres-catalog",
+		DisplayName:  "PostgreSQL catalog",
+		Capability:   "postgresql.instance",
+		ResourceKind: "Instance",
+	})
+	index.Solutions[0].Components[1].Requires = []string{"postgres-catalog", "object-storage"}
+
+	plan, err := buildSolutionPlan(
+		t.Context(),
+		index,
+		solutionPlanRequest{
+			Solution: "analytics",
+			Requirements: map[string]string{
+				"postgres-catalog": "resource:Instance:catalog:postgres",
+				"object-storage":   "resource:BackupStorage:warehouse:s3",
+			},
+		},
+		nil,
+		nil,
+		solutionResources{
+			instances: []unstructured.Unstructured{{
+				Object: map[string]any{
+					"metadata": map[string]any{
+						"namespace": "catalog", "name": "postgres", "generation": int64(1),
+					},
+					"spec": map[string]any{
+						"providerRef": map[string]any{"name": "provider-storage"},
+					},
+					"status": map[string]any{
+						"phase": "Provisioned", "observedGeneration": int64(1),
+					},
+				},
+			}},
+			backupStorages: []unstructured.Unstructured{
+				backupStorage("warehouse", "s3", "s3"),
+			},
+		},
+		testVersionResolver,
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, plan.Blockers)
+	component := plan.Steps[len(plan.Steps)-2]
+	assert.Equal(t, "engine", component.ID)
+	assert.Equal(t, "blocked", component.Status)
+	assert.Contains(t, component.Message, "must be in the same namespace")
+	assert.Contains(t, component.Message, "catalog, warehouse")
 }

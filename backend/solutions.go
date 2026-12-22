@@ -248,6 +248,7 @@ func buildSolutionPlan(
 		Steps:    make([]solutionPlanStep, 0, len(solution.Requirements)+len(solution.Components)),
 	}
 	seenRefs := map[string]struct{}{}
+	selectedResources := map[string]solutionPlanResource{}
 
 	for _, requirement := range solution.Requirements {
 		candidates := discoverRequirementCandidates(index, requirement, resources)
@@ -295,6 +296,7 @@ func buildSolutionPlan(
 				step.Message = fmt.Sprintf("selected %s no longer matches capability %s", requirement.ResourceKind, requirement.Capability)
 			} else {
 				step.Resource = &selected
+				selectedResources[requirement.ID] = selected
 				if !selected.Ready {
 					step.Status = "blocked"
 					step.Message = selected.Message
@@ -350,6 +352,12 @@ func buildSolutionPlan(
 				)
 			}
 		}
+		var requirementNamespaces []string
+		for _, requirement := range component.Requires {
+			if resource, ok := selectedResources[requirement]; ok {
+				requirementNamespaces = append(requirementNamespaces, resource.Namespace)
+			}
+		}
 		step := solutionPlanStep{
 			ID:          component.ID,
 			Kind:        "component",
@@ -359,6 +367,13 @@ func buildSolutionPlan(
 				Type: component.ExtensionRef.Type,
 				Name: component.ExtensionRef.Name,
 			},
+		}
+		if message := prerequisiteNamespaceMismatch(requirementNamespaces); message != "" {
+			step.Status = "blocked"
+			step.Message = message
+			plan.Blockers = append(plan.Blockers, step.DisplayName+": "+step.Message)
+			plan.Steps = append(plan.Steps, step)
+			continue
 		}
 		plan.addExtensionStep(ctx, index, step, installed, releases, resolveVersion, seenRefs)
 	}
@@ -415,13 +430,16 @@ func discoverRequirementCandidates(
 		}
 		for _, item := range resources.backupStorages {
 			storageType, _, _ := unstructured.NestedString(item.Object, "spec", "type")
+			if storageType == "" {
+				storageType, _, _ = unstructured.NestedString(
+					item.Object, "spec", "backupStorageClassRef", "name",
+				)
+			}
 			if storageType != implementation || item.GetDeletionTimestamp() != nil {
 				continue
 			}
-			// BackupStorage has no readiness condition. A successfully listed,
-			// non-terminating object is accepted by the API and usable by a
-			// solution until the provider reports otherwise.
-			candidates = append(candidates, newSolutionPlanResource("BackupStorage", item, true, ""))
+			ready, message := backupStorageReadiness(item)
+			candidates = append(candidates, newSolutionPlanResource("BackupStorage", item, ready, message))
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
@@ -469,6 +487,25 @@ func stringSlice(raw any) []string {
 	}
 }
 
+func prerequisiteNamespaceMismatch(namespaces []string) string {
+	unique := map[string]bool{}
+	for _, namespace := range namespaces {
+		unique[namespace] = true
+	}
+	if len(unique) <= 1 {
+		return ""
+	}
+	ordered := make([]string, 0, len(unique))
+	for namespace := range unique {
+		ordered = append(ordered, namespace)
+	}
+	sort.Strings(ordered)
+	return fmt.Sprintf(
+		"selected prerequisites must be in the same namespace; found %s",
+		strings.Join(ordered, ", "),
+	)
+}
+
 func newSolutionPlanResource(
 	kind string,
 	item unstructured.Unstructured,
@@ -488,6 +525,29 @@ func newSolutionPlanResource(
 func statusIsCurrent(item unstructured.Unstructured) bool {
 	observed, _, _ := unstructured.NestedInt64(item.Object, "status", "observedGeneration")
 	return conditionIsCurrent(item.GetGeneration(), observed)
+}
+
+func backupStorageReadiness(item unstructured.Unstructured) (bool, string) {
+	conditions, _, _ := unstructured.NestedSlice(item.Object, "status", "conditions")
+	for _, raw := range conditions {
+		condition, ok := raw.(map[string]any)
+		if !ok || condition["type"] != "Accepted" {
+			continue
+		}
+		observed, _, _ := unstructured.NestedInt64(condition, "observedGeneration")
+		if condition["status"] == string(metav1.ConditionTrue) &&
+			conditionIsCurrent(item.GetGeneration(), observed) {
+			return true, ""
+		}
+		reason, _ := condition["reason"].(string)
+		return false, fmt.Sprintf(
+			"BackupStorage is not ready: %s",
+			valueOrPending(reason),
+		)
+	}
+	// Older contracts expose no readiness condition. Existence and not
+	// terminating are sufficient for an API-backed reference.
+	return true, ""
 }
 
 func conditionIsCurrent(generation, observed int64) bool {
