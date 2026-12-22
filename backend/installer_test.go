@@ -411,7 +411,10 @@ func memoryConfig(t *testing.T) *action.Configuration {
 
 func TestFailedFirstInstallCanBeRetried(t *testing.T) {
 	cfg := memoryConfig(t)
-	target := installTarget{Name: "demo", Release: "demo", Namespace: "everest-system"}
+	target := installTarget{
+		Name: "demo", Release: "demo", Namespace: "everest-system",
+		ChartRef: "oci://example.test/charts/demo",
+	}
 
 	replace, err := replaceableRelease(cfg, target)
 	require.NoError(t, err)
@@ -434,6 +437,23 @@ func TestFailedFirstInstallCanBeRetried(t *testing.T) {
 	_, err = replaceableRelease(cfg, target)
 	var conflict errConflict
 	require.ErrorAs(t, err, &conflict, "a deployed release is not replaced")
+}
+
+func TestFailedFirstInstallDoesNotReplaceUnrelatedChart(t *testing.T) {
+	cfg := memoryConfig(t)
+	rel := revision(1, release.StatusFailed)
+	rel.Chart.Metadata.Name = "someone-elses-chart"
+	require.NoError(t, cfg.Releases.Create(rel))
+
+	replace, err := replaceableRelease(cfg, installTarget{
+		Name: "demo", Release: "demo", Namespace: "everest-system",
+		ChartRef: "oci://example.test/charts/demo",
+	})
+	assert.False(t, replace)
+	var conflict errConflict
+	require.ErrorAs(t, err, &conflict)
+	assert.Contains(t, err.Error(), "someone-elses-chart")
+	assert.Contains(t, err.Error(), "manage it with helm directly")
 }
 
 func TestFailedFirstInstallIgnoresOtherNamespaces(t *testing.T) {
@@ -545,6 +565,19 @@ func TestInstallerRecognisesItselfStandalone(t *testing.T) {
 		Release: "hub", Namespace: "tools", Status: "deployed",
 		ChartVersion: "0.1.1", AppVersion: "app-0.1.1",
 	}}, inst.matchReleases(memoryConfig(t), rels, index))
+}
+
+func TestInstallerMarksUnrelatedReleaseAsOwnershipConflict(t *testing.T) {
+	index := extensionIndex{Extensions: []extensionSummary{
+		chartEntry("demo", "provider", map[string]any{
+			"ref": "oci://example.test/charts/demo", "version": "1.0.0",
+		}),
+	}}
+	rel := deployedRelease("demo", "everest-system", "unrelated", "1.0.0")
+
+	releases := (&installer{}).matchReleases(memoryConfig(t), []*release.Release{rel}, index)
+	require.Contains(t, releases, "provider:demo")
+	assert.Contains(t, releases["provider:demo"].OwnershipConflict, "manage it with helm directly")
 }
 
 func TestInstallerRefusesToModifyItselfAsSubchart(t *testing.T) {

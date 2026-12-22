@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/openeverest/openeverest/v2/contract"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const useExistingRequirement = "existing"
@@ -38,6 +43,17 @@ type solutionPlanStep struct {
 	Release        string                 `json:"release,omitempty"`
 	Namespace      string                 `json:"namespace,omitempty"`
 	Message        string                 `json:"message,omitempty"`
+	Resource       *solutionPlanResource  `json:"resource,omitempty"`
+	Candidates     []solutionPlanResource `json:"candidates,omitempty"`
+}
+
+type solutionPlanResource struct {
+	Selection string `json:"selection"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Ready     bool   `json:"ready"`
+	Message   string `json:"message,omitempty"`
 }
 
 type solutionPlanResponse struct {
@@ -47,6 +63,62 @@ type solutionPlanResponse struct {
 }
 
 type solutionVersionResolver func(context.Context, installTarget) (string, error)
+
+type solutionResources struct {
+	instances      []unstructured.Unstructured
+	backupStorages []unstructured.Unstructured
+}
+
+var backupStorageGVR = schema.GroupVersionResource{
+	Group: "backup.openeverest.io", Version: "v1alpha1", Resource: "backupstorages",
+}
+
+func (i *installer) discoverSolutionResources(
+	ctx context.Context,
+	index extensionIndex,
+	solutionName string,
+) (solutionResources, error) {
+	kinds := map[string]bool{}
+	for _, solution := range index.Solutions {
+		if solution.Name != solutionName {
+			continue
+		}
+		for _, requirement := range solution.Requirements {
+			kinds[requirement.ResourceKind] = true
+		}
+	}
+	var out solutionResources
+	if !kinds["Instance"] && !kinds["BackupStorage"] {
+		return out, nil
+	}
+	client, err := i.kubeClient()
+	if err != nil {
+		return out, err
+	}
+	if kinds["Instance"] {
+		list, listErr := client.Resource(instanceGVR).Namespace(metav1.NamespaceAll).
+			List(ctx, metav1.ListOptions{})
+		switch {
+		case apierrors.IsNotFound(listErr):
+		case listErr != nil:
+			return out, fmt.Errorf("list Instances: %w", listErr)
+		default:
+			out.instances = list.Items
+		}
+	}
+	if kinds["BackupStorage"] {
+		list, listErr := client.Resource(backupStorageGVR).Namespace(metav1.NamespaceAll).
+			List(ctx, metav1.ListOptions{})
+		switch {
+		case apierrors.IsNotFound(listErr):
+		case listErr != nil:
+			return out, fmt.Errorf("list BackupStorages: %w", listErr)
+		default:
+			out.backupStorages = list.Items
+		}
+	}
+	return out, nil
+}
 
 func makeSolutionPlanHandler(inst *installer, cache *catalogCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +148,11 @@ func makeSolutionPlanHandler(inst *installer, cache *catalogCache) http.HandlerF
 			apiError(w, http.StatusBadGateway, "could not inspect Helm releases: "+err.Error())
 			return
 		}
+		resources, err := inst.discoverSolutionResources(r.Context(), index, req.Solution)
+		if err != nil {
+			apiError(w, http.StatusBadGateway, "could not inspect solution prerequisites: "+err.Error())
+			return
+		}
 		resolveVersion := func(ctx context.Context, target installTarget) (string, error) {
 			check, err := inst.compatCheck(ctx, target)
 			if err != nil {
@@ -86,7 +163,7 @@ func makeSolutionPlanHandler(inst *installer, cache *catalogCache) http.HandlerF
 			}
 			return pickVersion(target, "", check)
 		}
-		plan, err := buildSolutionPlan(r.Context(), index, req, installed, releases, resolveVersion)
+		plan, err := buildSolutionPlan(r.Context(), index, req, installed, releases, resources, resolveVersion)
 		if err != nil {
 			apiError(w, http.StatusBadRequest, err.Error())
 			return
@@ -101,6 +178,7 @@ func buildSolutionPlan(
 	req solutionPlanRequest,
 	installed []installedExtension,
 	releases map[string]releaseInfo,
+	resources solutionResources,
 	resolveVersion solutionVersionResolver,
 ) (solutionPlanResponse, error) {
 	solution, err := findSolution(index, req.Solution)
@@ -172,6 +250,7 @@ func buildSolutionPlan(
 	seenRefs := map[string]struct{}{}
 
 	for _, requirement := range solution.Requirements {
+		candidates := discoverRequirementCandidates(index, requirement, resources)
 		choice := req.Requirements[requirement.ID]
 		if choice == "" {
 			choice = useExistingRequirement
@@ -182,8 +261,49 @@ func buildSolutionPlan(
 			DisplayName: requirement.DisplayName,
 			Description: requirement.Description,
 			Status:      "existing",
+			Candidates:  candidates,
 		}
-		if choice != useExistingRequirement {
+		if choice == useExistingRequirement {
+			switch {
+			case len(candidates) == 0:
+				step.Status = "blocked"
+				step.Message = fmt.Sprintf(
+					"no existing %s matches capability %s; install a satisfier or create one first",
+					requirement.ResourceKind, requirement.Capability,
+				)
+			default:
+				ready := 0
+				for _, candidate := range candidates {
+					if candidate.Ready {
+						ready++
+					}
+				}
+				step.Status = "blocked"
+				if ready == 0 {
+					step.Message = fmt.Sprintf(
+						"matching %ss exist, but none are ready; wait for one to become ready",
+						requirement.ResourceKind,
+					)
+				} else {
+					step.Message = fmt.Sprintf("select an existing %s from the matching candidates", requirement.ResourceKind)
+				}
+			}
+		} else if resourceSelection(choice) {
+			selected, ok := selectedSolutionResource(choice, candidates)
+			if !ok {
+				step.Status = "blocked"
+				step.Message = fmt.Sprintf("selected %s no longer matches capability %s", requirement.ResourceKind, requirement.Capability)
+			} else {
+				step.Resource = &selected
+				if !selected.Ready {
+					step.Status = "blocked"
+					step.Message = selected.Message
+					if step.Message == "" {
+						step.Message = "the selected prerequisite is not ready"
+					}
+				}
+			}
+		} else {
 			ref, err := parseSolutionExtensionRef(choice)
 			if err != nil {
 				return solutionPlanResponse{}, fmt.Errorf("requirement %q: %w", requirement.ID, err)
@@ -204,6 +324,15 @@ func buildSolutionPlan(
 				)
 			}
 			step.Extension = &solutionPlanExtension{Type: ref.Type, Name: ref.Name}
+			step.Message = fmt.Sprintf(
+				"extension installation is separate from prerequisite readiness; this provider does not create the %s",
+				requirement.ResourceKind,
+			)
+		}
+		if step.Status == "blocked" {
+			plan.Blockers = append(plan.Blockers, step.DisplayName+": "+step.Message)
+			plan.Steps = append(plan.Steps, step)
+			continue
 		}
 		plan.addExtensionStep(ctx, index, step, installed, releases, resolveVersion, seenRefs)
 	}
@@ -235,6 +364,159 @@ func buildSolutionPlan(
 	}
 
 	return plan, nil
+}
+
+func resourceSelection(value string) bool {
+	return strings.HasPrefix(value, "resource:")
+}
+
+func selectedSolutionResource(
+	selection string,
+	candidates []solutionPlanResource,
+) (solutionPlanResource, bool) {
+	for _, candidate := range candidates {
+		if candidate.Selection == selection {
+			return candidate, true
+		}
+	}
+	return solutionPlanResource{}, false
+}
+
+func discoverRequirementCandidates(
+	index extensionIndex,
+	requirement solutionRequirement,
+	resources solutionResources,
+) []solutionPlanResource {
+	var candidates []solutionPlanResource
+	switch requirement.ResourceKind {
+	case "Instance":
+		engine, ok := strings.CutSuffix(requirement.Capability, ".instance")
+		if !ok {
+			return nil
+		}
+		providers := providerNamesForEngine(index, engine)
+		for _, item := range resources.instances {
+			provider, _, _ := unstructured.NestedString(item.Object, "spec", "providerRef", "name")
+			if !providers[provider] || item.GetDeletionTimestamp() != nil {
+				continue
+			}
+			phase, _, _ := unstructured.NestedString(item.Object, "status", "phase")
+			ready := phase == "Provisioned" && statusIsCurrent(item)
+			message := ""
+			if !ready {
+				message = fmt.Sprintf("Instance is %s; it must be Provisioned and current", valueOrPending(phase))
+			}
+			candidates = append(candidates, newSolutionPlanResource("Instance", item, ready, message))
+		}
+	case "BackupStorage":
+		implementation, ok := strings.CutPrefix(requirement.Capability, "object-storage.")
+		if !ok {
+			return nil
+		}
+		for _, item := range resources.backupStorages {
+			class, _, _ := unstructured.NestedString(
+				item.Object, "spec", "backupStorageClassRef", "name",
+			)
+			if class != implementation || item.GetDeletionTimestamp() != nil {
+				continue
+			}
+			ready, message := conditionReadiness(item, "Accepted", "BackupStorage")
+			candidates = append(candidates, newSolutionPlanResource("BackupStorage", item, ready, message))
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		left := candidates[i].Namespace + "/" + candidates[i].Name
+		right := candidates[j].Namespace + "/" + candidates[j].Name
+		return left < right
+	})
+	return candidates
+}
+
+func providerNamesForEngine(index extensionIndex, engine string) map[string]bool {
+	out := map[string]bool{}
+	for _, extension := range index.Extensions {
+		if extension.Type != "provider" {
+			continue
+		}
+		for _, name := range stringSlice(extension.Provider["supportedEngines"]) {
+			if name != engine {
+				continue
+			}
+			providerName := extension.Name
+			if configured, ok := extension.Provider["providerName"].(string); ok && configured != "" {
+				providerName = configured
+			}
+			out[providerName] = true
+		}
+	}
+	return out
+}
+
+func stringSlice(raw any) []string {
+	switch values := raw.(type) {
+	case []any:
+		out := make([]string, 0, len(values))
+		for _, value := range values {
+			if text, ok := value.(string); ok {
+				out = append(out, text)
+			}
+		}
+		return out
+	case []string:
+		return values
+	default:
+		return nil
+	}
+}
+
+func newSolutionPlanResource(
+	kind string,
+	item unstructured.Unstructured,
+	ready bool,
+	message string,
+) solutionPlanResource {
+	return solutionPlanResource{
+		Selection: fmt.Sprintf("resource:%s:%s:%s", kind, item.GetNamespace(), item.GetName()),
+		Kind:      kind,
+		Namespace: item.GetNamespace(),
+		Name:      item.GetName(),
+		Ready:     ready,
+		Message:   message,
+	}
+}
+
+func conditionReadiness(item unstructured.Unstructured, conditionType, resourceKind string) (bool, string) {
+	conditions, _, _ := unstructured.NestedSlice(item.Object, "status", "conditions")
+	for _, raw := range conditions {
+		condition, ok := raw.(map[string]any)
+		if !ok || condition["type"] != conditionType {
+			continue
+		}
+		observed, _ := condition["observedGeneration"].(int64)
+		if condition["status"] == string(metav1.ConditionTrue) &&
+			conditionIsCurrent(item.GetGeneration(), observed) {
+			return true, ""
+		}
+		reason, _ := condition["reason"].(string)
+		return false, fmt.Sprintf("%s is not ready: %s", resourceKind, valueOrPending(reason))
+	}
+	return false, resourceKind + " is Pending; it must be Accepted"
+}
+
+func statusIsCurrent(item unstructured.Unstructured) bool {
+	observed, _, _ := unstructured.NestedInt64(item.Object, "status", "observedGeneration")
+	return conditionIsCurrent(item.GetGeneration(), observed)
+}
+
+func conditionIsCurrent(generation, observed int64) bool {
+	return generation == 0 || observed == generation
+}
+
+func valueOrPending(value string) string {
+	if value == "" {
+		return "Pending"
+	}
+	return value
 }
 
 func findSolution(index extensionIndex, name string) (solutionSummary, error) {
@@ -338,6 +620,13 @@ func (plan *solutionPlanResponse) addExtensionStep(
 	release, hasRelease := releases[key]
 	if hasRelease {
 		step.CurrentVersion = release.ChartVersion
+	}
+	if hasRelease && release.OwnershipConflict != "" {
+		step.Status = "blocked"
+		step.Message = release.OwnershipConflict
+		plan.Blockers = append(plan.Blockers, step.DisplayName+": "+step.Message)
+		plan.Steps = append(plan.Steps, step)
+		return
 	}
 	installedByCore := extensionInstalled(installed, target)
 	switch {

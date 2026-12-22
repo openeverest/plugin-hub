@@ -3,6 +3,7 @@ import type {
   CatalogSolution,
   InstallerAction,
   SolutionExtensionRef,
+  SolutionPlanResource,
 } from './types';
 import { currentVersion, isVersionOutdated, offeredVersion } from './catalog';
 import { installedKey } from './data';
@@ -27,6 +28,8 @@ export interface SolutionPlanItem {
   status?: string;
   version?: string;
   message?: string;
+  resource?: SolutionPlanResource;
+  candidates?: SolutionPlanResource[];
 }
 
 export const EXISTING_REQUIREMENT = 'existing';

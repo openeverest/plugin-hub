@@ -41,6 +41,14 @@ rules:
       - backupclasses.backup.openeverest.io
       - monitoringclasses.monitoring.openeverest.io
       - plugins.extensions.openeverest.io
+  # Guided solution plans discover concrete prerequisite resources. This is
+  # needed even when installer.clusterRole is narrowed from cluster-admin.
+  - apiGroups: ["core.openeverest.io"]
+    resources: ["instances"]
+    verbs: ["get", "list"]
+  - apiGroups: ["backup.openeverest.io"]
+    resources: ["backupstorages"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

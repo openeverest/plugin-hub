@@ -141,6 +141,59 @@ describe('Hub page with integrations', () => {
     expect(screen.getByText('Apply 1 plan action')).toBeTruthy();
   }, 15000);
 
+  it('shows discovered prerequisite candidates and the selected identity', async () => {
+    renderHub('', {}, {
+      '/api/installer': { enabled: true, canInstall: true },
+      '/api/solutions/plan': {
+        solution: 'analytics',
+        steps: [
+          {
+            id: 'object-storage',
+            kind: 'requirement',
+            displayName: 'S3 object storage',
+            status: 'existing',
+            resource: {
+              selection: 'resource:BackupStorage:data:s3-main',
+              kind: 'BackupStorage',
+              namespace: 'data',
+              name: 's3-main',
+              ready: true,
+            },
+            candidates: [
+              {
+                selection: 'resource:BackupStorage:data:s3-main',
+                kind: 'BackupStorage',
+                namespace: 'data',
+                name: 's3-main',
+                ready: true,
+              },
+              {
+                selection: 'resource:BackupStorage:data:s3-pending',
+                kind: 'BackupStorage',
+                namespace: 'data',
+                name: 's3-pending',
+                ready: false,
+                message: 'BackupStorage is Pending',
+              },
+            ],
+          },
+          {
+            id: 'engine',
+            kind: 'component',
+            displayName: 'Analytics engine',
+            status: 'blocked',
+            message: 'release belongs to another chart; manage it with helm directly',
+          },
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByTestId('plugin-hub-solution-analytics'));
+    expect(await screen.findByText('BackupStorage data/s3-main')).toBeTruthy();
+    expect(screen.getByText(/BackupStorage data\/s3-pending \(not ready/)).toBeTruthy();
+    expect(screen.getByText('Using BackupStorage data/s3-main')).toBeTruthy();
+    expect(screen.getByTestId('plugin-hub-install-solution')).toHaveProperty('disabled', true);
+  }, 15000);
+
   it('shows an Integrations tab with its count', async () => {
     renderHub('');
     await screen.findByText('Prometheus');
@@ -189,6 +242,28 @@ describe('Hub page with integrations', () => {
 });
 
 describe('Hub page compatibility', () => {
+  it('refuses one-click actions when Helm release ownership is ambiguous', async () => {
+    renderHub('integrations/monitoring-pmm', {}, {
+      '/api/installer': {
+        enabled: true,
+        canInstall: true,
+        releases: {
+          'integration:monitoring-pmm': {
+            release: 'monitoring-pmm',
+            namespace: 'everest-system',
+            status: 'deployed',
+            chartVersion: '0.1.0',
+            ownershipConflict:
+              'release everest-system/monitoring-pmm contains chart "unrelated"; manage it with helm directly',
+          },
+        },
+      },
+    });
+    expect(await screen.findByText(/contains chart "unrelated"/)).toBeTruthy();
+    expect(screen.queryByTestId('plugin-hub-install-now')).toBeNull();
+    expect(screen.getByTestId('plugin-hub-ownership-conflict')).toBeTruthy();
+  });
+
   it('marks entries no release of which works with the cluster', async () => {
     renderHub('integrations', {
       coreVersion: '2.1.0',

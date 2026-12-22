@@ -135,6 +135,15 @@ export interface SolutionPlanRequest {
   components?: Record<string, boolean>;
 }
 
+export interface SolutionPlanResource {
+  selection: string;
+  kind: string;
+  namespace: string;
+  name: string;
+  ready: boolean;
+  message?: string;
+}
+
 export interface SolutionPlanStep {
   id: string;
   kind: 'requirement' | 'component' | string;
@@ -148,6 +157,8 @@ export interface SolutionPlanStep {
   release?: string;
   namespace?: string;
   message?: string;
+  resource?: SolutionPlanResource;
+  candidates?: SolutionPlanResource[];
 }
 
 export interface SolutionPlanResponse {
@@ -218,6 +229,8 @@ export interface ReleaseInfo {
   // The release was never deployed: its first install failed. Installing
   // again replaces it.
   failedInstall?: boolean;
+  // The release name/namespace is already occupied by a different Helm chart.
+  ownershipConflict?: string;
 }
 
 export interface InstallerStatus {

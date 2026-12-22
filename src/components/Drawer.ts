@@ -308,8 +308,9 @@ export function Drawer(props: {
   const target = actionMode === 'upgrade' && !isOutdated ? null : version;
   const shownVerdict = verdict ?? (version === null ? headIncompatible : undefined);
   const releaseStatus = entry.release?.status;
+  const ownershipConflict = entry.release?.ownershipConflict;
   const isSelf = installer?.self === `${entry.type}:${entry.name}`;
-  const canManage = !!installer?.canInstall && !isGated && !isSelf;
+  const canManage = !!installer?.canInstall && !isGated && !isSelf && !ownershipConflict;
   // plugin-hub updates itself its own way; without the status (not an admin,
   // or no installer) it offers the Helm command like any other entry.
   const selfUpdate = isSelf ? installer?.selfUpdate : undefined;
@@ -430,6 +431,23 @@ export function Drawer(props: {
       : null,
 
     notice ? h(Alert, { severity: 'success', sx: { mb: 2 } }, notice) : null,
+
+    ownershipConflict
+      ? h(
+          Box,
+          { sx: { mb: 2 }, 'data-testid': 'plugin-hub-ownership-conflict' },
+          h(Alert, { severity: 'error' }, ownershipConflict),
+          h(
+            CodeBlock,
+            {
+              command: entry.installed
+                ? helmUpgradeCommand(entry, target ?? head)
+                : helmInstallCommand(entry, target ?? head),
+              mt: 1,
+            },
+          ),
+        )
+      : null,
 
     selfUpdate
       ? h(SelfUpdate, {

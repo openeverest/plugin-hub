@@ -25,6 +25,7 @@ import type {
   CatalogSolution,
   InstallerStatus,
   SolutionPlanResponse,
+  SolutionPlanResource,
   SolutionRequirement,
 } from '../types';
 import {
@@ -57,6 +58,7 @@ function requirementChoice(
   selections: SolutionSelections,
   onChange: (selections: SolutionSelections) => void,
   entries: Map<string, CatalogEntry>,
+  candidates: SolutionPlanResource[],
 ): any {
   const selected = selections.requirements[requirement.id] ?? EXISTING_REQUIREMENT;
   return h(
@@ -89,8 +91,18 @@ function requirementChoice(
       h(FormControlLabel, {
         value: EXISTING_REQUIREMENT,
         control: h(Radio, { size: 'small' }),
-        label: `Use an existing compatible ${requirement.resourceKind || 'resource'}`,
+        label: `Select an existing compatible ${requirement.resourceKind || 'resource'}`,
       }),
+      ...candidates.map((candidate) =>
+        h(FormControlLabel, {
+          key: candidate.selection,
+          value: candidate.selection,
+          control: h(Radio, { size: 'small' }),
+          label: `${candidate.kind} ${candidate.namespace}/${candidate.name}${
+            candidate.ready ? '' : ` (not ready${candidate.message ? `: ${candidate.message}` : ''})`
+          }`,
+        }),
+      ),
       ...requirement.satisfiers.map((satisfier) => {
         const key = installedKey(satisfier.extensionRef.type, satisfier.extensionRef.name);
         const entry = entries.get(key);
@@ -158,7 +170,7 @@ function SolutionDialog(props: {
     return () => {
       active = false;
     };
-  }, [solution.name, selections, installer?.canInstall]);
+  }, [solution.name, selections, installer?.canInstall, entries]);
 
   const plan = React.useMemo<SolutionPlanItem[]>(() => {
     if (!serverPlan || !installer?.canInstall) return localPlan;
@@ -181,6 +193,8 @@ function SolutionDialog(props: {
         status: step.status,
         version: step.version,
         message: step.message,
+        resource: step.resource,
+        candidates: step.candidates,
       };
     });
   }, [serverPlan, installer?.canInstall, localPlan, entriesByRef]);
@@ -196,7 +210,7 @@ function SolutionDialog(props: {
     !!serverPlan &&
     !planning &&
     actions.length > 0 &&
-    !plan.some((item) => item.missing);
+    !plan.some((item) => item.missing || item.status === 'blocked');
 
   const run = async () => {
     setRunning(true);
@@ -248,7 +262,13 @@ function SolutionDialog(props: {
       h(Typography, { variant: 'body2', color: 'text.secondary', sx: { mb: 2 } }, solution.description),
       h(Typography, { variant: 'subtitle1', sx: { fontWeight: 600 } }, 'Requirements'),
       ...solution.requirements.map((requirement) =>
-        requirementChoice(requirement, selections, setSelections, entriesByRef),
+        requirementChoice(
+          requirement,
+          selections,
+          setSelections,
+          entriesByRef,
+          plan.find((item) => item.id === requirement.id)?.candidates ?? [],
+        ),
       ),
       h(Divider, { sx: { my: 1.5 } }),
       h(Typography, { variant: 'subtitle1', sx: { fontWeight: 600 } }, 'Components'),
@@ -307,6 +327,13 @@ function SolutionDialog(props: {
                   Typography,
                   { variant: 'caption', color: 'text.secondary' },
                   `${item.extensionRef.type}:${item.extensionRef.name}`,
+                )
+              : null,
+            item.resource
+              ? h(
+                  Typography,
+                  { variant: 'caption', sx: { display: 'block', color: 'text.secondary' } },
+                  `Using ${item.resource.kind} ${item.resource.namespace}/${item.resource.name}`,
                 )
               : null,
             item.message
