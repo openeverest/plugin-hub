@@ -1,5 +1,5 @@
 import { React, h } from '../runtime';
-import { runInstallerAction, installedKey } from '../data';
+import { fetchSolutionPlan, runInstallerAction, installedKey } from '../data';
 import { IconImg, resolveIconSrc } from '../icons';
 import { offeredVersion } from '../catalog';
 import {
@@ -24,6 +24,8 @@ import type {
   CatalogEntry,
   CatalogSolution,
   InstallerStatus,
+  SolutionPlanResponse,
+  SolutionPlanResource,
   SolutionRequirement,
 } from '../types';
 import {
@@ -36,11 +38,16 @@ import {
 } from '../solutions';
 
 function planStatus(item: SolutionPlanItem): { label: string; color: 'default' | 'success' | 'warning' | 'error' } {
+  if (item.status === 'blocked') return { label: 'Blocked', color: 'error' };
+  if (item.status === 'managed' || item.status === 'ready') return { label: 'Installed', color: 'success' };
+  if (item.status === 'included' || item.duplicate) return { label: 'Included above', color: 'default' };
+  if (item.status === 'existing') return { label: 'Use existing', color: 'default' };
+  if (item.status === 'retry')
+    return { label: item.action === 'upgrade' ? 'Retry upgrade' : 'Retry install', color: 'warning' };
   if (item.kind === 'requirement' && !item.extensionRef) {
     return { label: 'Use existing', color: 'default' };
   }
   if (item.missing) return { label: 'Not in catalog', color: 'error' };
-  if (item.duplicate) return { label: 'Included above', color: 'default' };
   if (!item.action && item.installed) return { label: 'Installed', color: 'success' };
   if (item.action === 'upgrade') return { label: 'Upgrade', color: 'warning' };
   return { label: 'Install', color: 'warning' };
@@ -51,6 +58,7 @@ function requirementChoice(
   selections: SolutionSelections,
   onChange: (selections: SolutionSelections) => void,
   entries: Map<string, CatalogEntry>,
+  candidates: SolutionPlanResource[],
 ): any {
   const selected = selections.requirements[requirement.id] ?? EXISTING_REQUIREMENT;
   return h(
@@ -83,8 +91,18 @@ function requirementChoice(
       h(FormControlLabel, {
         value: EXISTING_REQUIREMENT,
         control: h(Radio, { size: 'small' }),
-        label: `Use an existing compatible ${requirement.resourceKind || 'resource'}`,
+        label: `Select an existing compatible ${requirement.resourceKind || 'resource'}`,
       }),
+      ...candidates.map((candidate) =>
+        h(FormControlLabel, {
+          key: candidate.selection,
+          value: candidate.selection,
+          control: h(Radio, { size: 'small' }),
+          label: `${candidate.kind} ${candidate.namespace}/${candidate.name}${
+            candidate.ready ? '' : ` (not ready${candidate.message ? `: ${candidate.message}` : ''})`
+          }`,
+        }),
+      ),
       ...requirement.satisfiers.map((satisfier) => {
         const key = installedKey(satisfier.extensionRef.type, satisfier.extensionRef.name);
         const entry = entries.get(key);
@@ -118,14 +136,68 @@ function SolutionDialog(props: {
   const [current, setCurrent] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [completed, setCompleted] = React.useState<string[]>([]);
+  const [serverPlan, setServerPlan] = React.useState<SolutionPlanResponse | null>(null);
+  const [planning, setPlanning] = React.useState(false);
   const entriesByRef = React.useMemo(
     () => new Map(entries.map((entry) => [installedKey(entry.type, entry.name), entry])),
     [entries],
   );
-  const plan = React.useMemo(
+  const localPlan = React.useMemo(
     () => buildSolutionPlan(solution, entries, selections),
     [solution, entries, selections],
   );
+  React.useEffect(() => {
+    if (!installer?.canInstall) {
+      setServerPlan(null);
+      return;
+    }
+    let active = true;
+    setPlanning(true);
+    setError(null);
+    fetchSolutionPlan(solution.name, selections)
+      .then((response) => {
+        if (active) setServerPlan(response);
+      })
+      .catch((err: Error) => {
+        if (active) {
+          setServerPlan(null);
+          setError(err.message);
+        }
+      })
+      .finally(() => {
+        if (active) setPlanning(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [solution.name, selections, installer?.canInstall, entries]);
+
+  const plan = React.useMemo<SolutionPlanItem[]>(() => {
+    if (!serverPlan || !installer?.canInstall) return localPlan;
+    return serverPlan.steps.map((step) => {
+      const entry = step.extension
+        ? entriesByRef.get(installedKey(step.extension.type, step.extension.name))
+        : undefined;
+      return {
+        id: step.id,
+        displayName: step.displayName,
+        description: step.description,
+        kind: step.kind === 'requirement' ? 'requirement' : 'component',
+        extensionRef: step.extension ?? null,
+        entry,
+        action: step.action ?? null,
+        installed: step.status === 'ready' || step.status === 'managed',
+        missing: step.status === 'blocked',
+        optional: false,
+        duplicate: step.status === 'included',
+        status: step.status,
+        version: step.version,
+        message: step.message,
+        resource: step.resource,
+        candidates: step.candidates,
+      };
+    });
+  }, [serverPlan, installer?.canInstall, localPlan, entriesByRef]);
   const actions = plan.filter(
     (item) =>
       item.action &&
@@ -133,7 +205,12 @@ function SolutionDialog(props: {
       item.extensionRef &&
       !completed.includes(installedKey(item.extensionRef.type, item.extensionRef.name)),
   );
-  const canRun = !!installer?.canInstall && actions.length > 0 && !plan.some((item) => item.missing);
+  const canRun =
+    !!installer?.canInstall &&
+    !!serverPlan &&
+    !planning &&
+    actions.length > 0 &&
+    !plan.some((item) => item.missing || item.status === 'blocked');
 
   const run = async () => {
     setRunning(true);
@@ -143,7 +220,9 @@ function SolutionDialog(props: {
         setCurrent(item.displayName);
         if (!item.action || !item.entry) continue;
         await runInstallerAction(item.action, item.entry, {
-          ...(offeredVersion(item.entry) ? { version: offeredVersion(item.entry)! } : {}),
+          ...(item.version || offeredVersion(item.entry)
+            ? { version: item.version || offeredVersion(item.entry)! }
+            : {}),
         });
         if (item.extensionRef) {
           setCompleted((previous) => [
@@ -183,7 +262,13 @@ function SolutionDialog(props: {
       h(Typography, { variant: 'body2', color: 'text.secondary', sx: { mb: 2 } }, solution.description),
       h(Typography, { variant: 'subtitle1', sx: { fontWeight: 600 } }, 'Requirements'),
       ...solution.requirements.map((requirement) =>
-        requirementChoice(requirement, selections, setSelections, entriesByRef),
+        requirementChoice(
+          requirement,
+          selections,
+          setSelections,
+          entriesByRef,
+          plan.find((item) => item.id === requirement.id)?.candidates ?? [],
+        ),
       ),
       h(Divider, { sx: { my: 1.5 } }),
       h(Typography, { variant: 'subtitle1', sx: { fontWeight: 600 } }, 'Components'),
@@ -244,11 +329,28 @@ function SolutionDialog(props: {
                   `${item.extensionRef.type}:${item.extensionRef.name}`,
                 )
               : null,
+            item.resource
+              ? h(
+                  Typography,
+                  { variant: 'caption', sx: { display: 'block', color: 'text.secondary' } },
+                  `Using ${item.resource.kind} ${item.resource.namespace}/${item.resource.name}`,
+                )
+              : null,
+            item.message
+              ? h(
+                  Typography,
+                  { variant: 'caption', sx: { display: 'block', color: 'text.secondary' } },
+                  item.message,
+                )
+              : null,
           );
         }),
       ),
       current
         ? h(Alert, { severity: 'info', sx: { mt: 2 } }, `Installing ${current}…`)
+        : null,
+      planning
+        ? h(Alert, { severity: 'info', sx: { mt: 2 } }, 'Building the installation plan…')
         : null,
       error ? h(Alert, { severity: 'error', sx: { mt: 2, whiteSpace: 'pre-wrap' } }, error) : null,
       !installer?.canInstall
@@ -269,10 +371,10 @@ function SolutionDialog(props: {
           'data-testid': 'plugin-hub-install-solution',
         },
           running
-            ? 'Installing…'
+            ? 'Applying…'
             : actions.length === 0
             ? 'Nothing to install'
-            : `Install ${actions.length} extension${actions.length === 1 ? '' : 's'}`,
+            : `Apply ${actions.length} plan action${actions.length === 1 ? '' : 's'}`,
       ),
     ),
   );

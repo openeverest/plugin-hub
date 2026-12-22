@@ -129,6 +129,44 @@ export interface CatalogSolution {
   components: SolutionComponent[];
 }
 
+export interface SolutionPlanRequest {
+  solution: string;
+  requirements?: Record<string, string>;
+  components?: Record<string, boolean>;
+}
+
+export interface SolutionPlanResource {
+  selection: string;
+  kind: string;
+  namespace: string;
+  name: string;
+  ready: boolean;
+  message?: string;
+}
+
+export interface SolutionPlanStep {
+  id: string;
+  kind: 'requirement' | 'component' | string;
+  displayName: string;
+  description?: string;
+  extension?: SolutionExtensionRef;
+  status: string;
+  action?: InstallerAction;
+  version?: string;
+  currentVersion?: string;
+  release?: string;
+  namespace?: string;
+  message?: string;
+  resource?: SolutionPlanResource;
+  candidates?: SolutionPlanResource[];
+}
+
+export interface SolutionPlanResponse {
+  solution: string;
+  steps: SolutionPlanStep[];
+  blockers?: string[];
+}
+
 export interface ChartChannel {
   ref?: string;
   // The channel head, the newest release; `head` repeats it in indexes that
@@ -191,6 +229,8 @@ export interface ReleaseInfo {
   // The release was never deployed: its first install failed. Installing
   // again replaces it.
   failedInstall?: boolean;
+  // The release name/namespace is already occupied by a different Helm chart.
+  ownershipConflict?: string;
 }
 
 export interface InstallerStatus {

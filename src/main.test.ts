@@ -53,19 +53,27 @@ const catalog = {
 const jsonResponse = (body: unknown) =>
   new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
 
-const responses = (compatibility: unknown): Record<string, unknown> => ({
+const responses = (
+  compatibility: unknown,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> => ({
   '/api/catalog': catalog,
   '/api/compatibility': compatibility,
+  ...overrides,
 });
 
-function registerHubPage(compatibility: unknown = {}): React.ComponentType<PluginRouteProps> {
+function registerHubPage(
+  compatibility: unknown = {},
+  overrides: Record<string, unknown> = {},
+): React.ComponentType<PluginRouteProps> {
   let routeComponent: React.ComponentType<PluginRouteProps> | undefined;
   register({
     React,
     registerExtension: (extension) => {
       if (extension.type === 'route') routeComponent = extension.component;
     },
-    fetch: async (path) => jsonResponse(responses(compatibility)[path] ?? { items: [] }),
+    fetch: async (path) =>
+      jsonResponse(responses(compatibility, overrides)[path] ?? { items: [] }),
     basePath: '/v1/clusters/test/plugins/plugin-hub',
     cssNonce: '',
     hostVersion: 'test',
@@ -75,8 +83,17 @@ function registerHubPage(compatibility: unknown = {}): React.ComponentType<Plugi
   return routeComponent;
 }
 
-const renderHub = (subPath: string, compatibility?: unknown) =>
-  render(React.createElement(registerHubPage(compatibility), { pluginName: 'plugin-hub', subPath }));
+const renderHub = (
+  subPath: string,
+  compatibility?: unknown,
+  overrides?: Record<string, unknown>,
+) =>
+  render(
+    React.createElement(registerHubPage(compatibility, overrides), {
+      pluginName: 'plugin-hub',
+      subPath,
+    }),
+  );
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/plugins/plugin-hub');
@@ -89,6 +106,91 @@ describe('Hub page with integrations', () => {
     expect(await screen.findByText('Requirements')).toBeTruthy();
     expect(screen.getByText('object-storage.s3')).toBeTruthy();
     expect(screen.getByText('Install plan')).toBeTruthy();
+  }, 15000);
+
+  it('uses the backend solution plan for install actions', async () => {
+    renderHub('', {}, {
+      '/api/installer': { enabled: true, canInstall: true },
+      '/api/solutions/plan': {
+        solution: 'analytics',
+        steps: [
+          {
+            id: 'object-storage',
+            kind: 'requirement',
+            displayName: 'S3 object storage',
+            status: 'existing',
+          },
+          {
+            id: 'engine',
+            kind: 'component',
+            displayName: 'Analytics engine',
+            extension: {
+              type: 'provider',
+              name: 'provider-percona-server-mongodb',
+            },
+            status: 'upgrade',
+            action: 'upgrade',
+            version: '1.2.0',
+            currentVersion: '1.1.0',
+          },
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByTestId('plugin-hub-solution-analytics'));
+    expect(await screen.findByText('Upgrade')).toBeTruthy();
+    expect(screen.getByText('Apply 1 plan action')).toBeTruthy();
+  }, 15000);
+
+  it('shows discovered prerequisite candidates and the selected identity', async () => {
+    renderHub('', {}, {
+      '/api/installer': { enabled: true, canInstall: true },
+      '/api/solutions/plan': {
+        solution: 'analytics',
+        steps: [
+          {
+            id: 'object-storage',
+            kind: 'requirement',
+            displayName: 'S3 object storage',
+            status: 'existing',
+            resource: {
+              selection: 'resource:BackupStorage:data:s3-main',
+              kind: 'BackupStorage',
+              namespace: 'data',
+              name: 's3-main',
+              ready: true,
+            },
+            candidates: [
+              {
+                selection: 'resource:BackupStorage:data:s3-main',
+                kind: 'BackupStorage',
+                namespace: 'data',
+                name: 's3-main',
+                ready: true,
+              },
+              {
+                selection: 'resource:BackupStorage:data:s3-secondary',
+                kind: 'BackupStorage',
+                namespace: 'data',
+                name: 's3-secondary',
+                ready: true,
+              },
+            ],
+          },
+          {
+            id: 'engine',
+            kind: 'component',
+            displayName: 'Analytics engine',
+            status: 'blocked',
+            message: 'release belongs to another chart; manage it with helm directly',
+          },
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByTestId('plugin-hub-solution-analytics'));
+    expect(await screen.findByText('BackupStorage data/s3-main')).toBeTruthy();
+    expect(screen.getByText('BackupStorage data/s3-secondary')).toBeTruthy();
+    expect(screen.getByText('Using BackupStorage data/s3-main')).toBeTruthy();
+    expect(screen.getByTestId('plugin-hub-install-solution')).toHaveProperty('disabled', true);
   }, 15000);
 
   it('shows an Integrations tab with its count', async () => {
@@ -139,6 +241,28 @@ describe('Hub page with integrations', () => {
 });
 
 describe('Hub page compatibility', () => {
+  it('refuses one-click actions when Helm release ownership is ambiguous', async () => {
+    renderHub('integrations/monitoring-pmm', {}, {
+      '/api/installer': {
+        enabled: true,
+        canInstall: true,
+        releases: {
+          'integration:monitoring-pmm': {
+            release: 'monitoring-pmm',
+            namespace: 'everest-system',
+            status: 'deployed',
+            chartVersion: '0.1.0',
+            ownershipConflict:
+              'release everest-system/monitoring-pmm contains chart "unrelated"; manage it with helm directly',
+          },
+        },
+      },
+    });
+    expect(await screen.findByText(/contains chart "unrelated"/)).toBeTruthy();
+    expect(screen.queryByTestId('plugin-hub-install-now')).toBeNull();
+    expect(screen.getByTestId('plugin-hub-ownership-conflict')).toBeTruthy();
+  });
+
   it('marks entries no release of which works with the cluster', async () => {
     renderHub('integrations', {
       coreVersion: '2.1.0',

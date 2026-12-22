@@ -104,6 +104,9 @@ type installer struct {
 	// Helm operations are serialized: this is an admin-only, low-traffic path
 	// and serializing avoids racing two operations on the same release.
 	mu sync.Mutex
+	// Dynamic client used for cluster-wide prerequisite discovery and
+	// provider-in-use checks. Tests replace it with a fake client.
+	dynamicClient func() (dynamic.Interface, error)
 }
 
 func newInstaller() *installer {
@@ -117,6 +120,7 @@ func newInstaller() *installer {
 		selfTemplatePath: os.Getenv("PLUGIN_HUB_TEMPLATE_PATH"),
 		coreChartRepo:    os.Getenv("PLUGIN_HUB_CORE_CHART_REPO"),
 		crds:             clusterCRDGetter,
+		dynamicClient:    clusterDynamicClient,
 	}
 	if inst.coreChartRepo == "" {
 		inst.coreChartRepo = defaultCoreChartRepo
@@ -494,6 +498,9 @@ type releaseInfo struct {
 	// FailedInstall is set when the release was never deployed: its first
 	// install failed. Installing again replaces it.
 	FailedInstall bool `json:"failedInstall,omitempty"`
+	// OwnershipConflict is set when the catalog's release coordinate names a
+	// Helm release whose chart is unrelated to the catalog entry.
+	OwnershipConflict string `json:"ownershipConflict,omitempty"`
 }
 
 func toReleaseInfo(rel *release.Release) releaseInfo {
@@ -670,10 +677,48 @@ func replaceableRelease(cfg *action.Configuration, t installTarget) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("read history of release %s/%s: %w", t.Namespace, t.Release, err)
 	}
+	var latest *release.Release
+	for _, candidate := range hist {
+		if latest == nil || candidate.Version > latest.Version {
+			latest = candidate
+		}
+	}
+	if err := releaseOwnsTarget(latest, t); err != nil {
+		return false, err
+	}
 	if neverDeployed(hist) {
 		return true, nil
 	}
 	return false, errConflict{fmt.Sprintf("release %s/%s already exists", t.Namespace, t.Release)}
+}
+
+func expectedChartName(t installTarget) string {
+	if name := chartName(t.ChartRef); name != "" {
+		return name
+	}
+	return t.Release
+}
+
+func releaseOwnsTarget(rel *release.Release, target installTarget) error {
+	expected := expectedChartName(target)
+	actual := ""
+	if rel != nil && rel.Chart != nil && rel.Chart.Metadata != nil {
+		actual = rel.Chart.Metadata.Name
+	}
+	if expected == "" || actual == expected {
+		return nil
+	}
+	return errConflict{fmt.Sprintf(
+		"release %s/%s contains chart %q, not expected chart %q; manage it with helm directly",
+		target.Namespace, target.Release, valueOrUnknown(actual), expected,
+	)}
+}
+
+func valueOrUnknown(value string) string {
+	if value == "" {
+		return "unknown"
+	}
+	return value
 }
 
 // neverDeployed reports whether the latest revision of a release failed and no
@@ -712,6 +757,9 @@ func (i *installer) upgradeLocked(ctx context.Context, t installTarget, req acti
 		return releaseInfo{}, errConflict{fmt.Sprintf(
 			"release %s/%s not found; it may have been installed under a different name — upgrade it with helm directly",
 			t.Namespace, t.Release)}
+	}
+	if err := releaseOwnsTarget(current, t); err != nil {
+		return releaseInfo{}, err
 	}
 	if hist, err := cfg.Releases.History(t.Release); err == nil && neverDeployed(hist) {
 		return releaseInfo{}, errConflict{fmt.Sprintf(
@@ -765,10 +813,14 @@ func (i *installer) uninstall(_ context.Context, t installTarget, confirm string
 	if err != nil {
 		return releaseInfo{}, err
 	}
-	if _, err := action.NewGet(cfg).Run(t.Release); err != nil {
+	current, err := action.NewGet(cfg).Run(t.Release)
+	if err != nil {
 		return releaseInfo{}, errConflict{fmt.Sprintf(
 			"release %s/%s not found; it may have been installed under a different name — uninstall it with helm directly",
 			t.Namespace, t.Release)}
+	}
+	if err := releaseOwnsTarget(current, t); err != nil {
+		return releaseInfo{}, err
 	}
 	un := action.NewUninstall(cfg)
 	un.Timeout = helmOperationTimeout
@@ -789,11 +841,7 @@ var instanceGVR = schema.GroupVersionResource{Group: "core.openeverest.io", Vers
 // spec.providerRef.name matches. It uses the plugin's own ServiceAccount, so
 // the result covers namespaces the requesting admin may not see in OpenEverest.
 func (i *installer) instancesUsing(providerName string) ([]string, error) {
-	restCfg, err := genericclioptions.NewConfigFlags(false).ToRESTConfig()
-	if err != nil {
-		return nil, err
-	}
-	client, err := dynamic.NewForConfig(restCfg)
+	client, err := i.kubeClient()
 	if err != nil {
 		return nil, err
 	}
@@ -815,6 +863,21 @@ func (i *installer) instancesUsing(providerName string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+func clusterDynamicClient() (dynamic.Interface, error) {
+	restCfg, err := genericclioptions.NewConfigFlags(false).ToRESTConfig()
+	if err != nil {
+		return nil, err
+	}
+	return dynamic.NewForConfig(restCfg)
+}
+
+func (i *installer) kubeClient() (dynamic.Interface, error) {
+	if i.dynamicClient != nil {
+		return i.dynamicClient()
+	}
+	return clusterDynamicClient()
 }
 
 // releasesFor reports the Helm release backing each catalog entry, keyed by
@@ -857,6 +920,11 @@ func (i *installer) matchReleases(cfg *action.Configuration, rels []*release.Rel
 		}
 		if rel, ok := byKey[t.Namespace+"/"+t.Release]; ok {
 			info := toReleaseInfo(rel)
+			if err := releaseOwnsTarget(rel, t); err != nil {
+				info.OwnershipConflict = err.Error()
+				out[ext.Type+":"+ext.Name] = info
+				continue
+			}
 			if rel.Info != nil && rel.Info.Status == release.StatusFailed {
 				info.FailedInstall = failedFirstInstall(cfg, rel)
 			}

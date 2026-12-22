@@ -18,6 +18,7 @@ The Hub plugin for [OpenEverest](https://github.com/openeverest/openeverest). It
 - **Stale-tolerant**: the upstream catalog is cached in-memory; if GitHub becomes unreachable the last successful response is served with an `X-Hub-Stale: true` header.
 - **Install from the UI.** OpenEverest admins get one-click install, upgrade and uninstall (on by default; operators can opt out) — see [One-click install, upgrade & uninstall](#one-click-install-upgrade--uninstall). Every catalog entry also shows a copy-pasteable `helm install …` / `helm upgrade …` command.
 - **Compatibility-aware.** Each release is checked against the OpenEverest running in the cluster, and the hub offers the newest release that works with it rather than the newest release — see [Compatibility](#compatibility).
+- **Guided solutions.** Product-level recipes compose ordinary provider/plugin/integration releases without an umbrella chart. Administrators can choose a discovered prerequisite: ready `Instance` objects, or existing `BackupStorage` objects (whose API has no separate readiness condition); each Helm action remains individually retryable.
 
 Built from the [`openeverest/generic-plugin-template`](https://github.com/openeverest/generic-plugin-template) and following the [Generic Plugins spec (003)](https://github.com/openeverest/specs/blob/main/specs/003-generic-plugins.md).
 
@@ -94,12 +95,14 @@ For local development, set `INSTALLER_ENABLED=false` in `dev/.env` (this repo's 
 ### Behavior
 
 - Install runs `helm install` with the formula's `install.helm.releaseName` / `namespace`; Upgrade runs `helm upgrade` on that release, keeping user-supplied values while picking up new chart defaults. Both first [check](#compatibility) that the chart works with the OpenEverest in the cluster.
+- A catalog coordinate is modified only when its existing Helm release contains the expected chart. An unrelated release at that name and namespace blocks the plan with an explicit **manage it with Helm directly** fallback.
 - A release whose first install failed can be installed again (**Retry install**): the new attempt replaces it, as Helm otherwise refuses to install over it and cannot upgrade it either.
 - When a Helm hook Job or Pod fails, the error shows the last lines of its logs (or why its container never started), not just `BackoffLimitExceeded`.
 - Upgrade availability is computed from the Helm release's chart version, so it is accurate even when a chart's `appVersion` differs.
 - Uninstall runs `helm uninstall` on that release after a confirmation dialog. If **instances still use a provider** (matched on `spec.providerRef.name` across all namespaces), the dialog lists them and the admin must type `UNINSTALL`; the backend enforces the same phrase, so the warning can't be skipped via the API. Helm keeps CRDs, so database resources are not deleted — they just stop being managed until the provider is reinstalled.
 - plugin-hub recognises its own catalog entry by chart, so it also does when it runs as a subchart of the OpenEverest chart (in the core release). It shows as installed, with the version it runs rather than the release's chart, offers no install or uninstall, and [updates itself](#updating-plugin-hub-itself) its own way.
-- Not handled: prerequisites (e.g. cert-manager), CRD updates on upgrade or removal on uninstall (Helm limitation), and releases installed under a non-default name — use Helm directly for those.
+- Solution planning discovers matching `Instance` and S3 `BackupStorage` objects across namespaces and requires a concrete existing object when **existing** is selected. It supports both `spec.type` and `spec.backupStorageClassRef.name` BackupStorage contracts. Instances must be `Provisioned`; BackupStorage is ready when its optional current `Accepted` condition is true, or when the older shape has no such condition. Selected prerequisites must share a namespace. Installing a satisfier provider and provisioning its resource are intentionally separate steps; the UI preserves the selected resource identity while actions are retried or plans are rebuilt.
+- Not handled by guided installs: arbitrary extension prerequisites (for example cert-manager), resource provisioning, CRD updates on upgrade or removal on uninstall (Helm limitation), releases installed under a non-default name, and a server-side resumable executor — use the individual one-click actions or Helm directly as shown.
 
 ### Updating plugin-hub itself
 
