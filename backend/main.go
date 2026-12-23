@@ -673,7 +673,8 @@ func makeSummaryHandler(cache *catalogCache, icons *iconProxy) http.HandlerFunc 
 		installed, installedErr := fetchInstalled(everestAPIURL(), clusterName(), resolveAuthHeader(r))
 		// Match on (type, name) — plugins and providers live in separate
 		// namespaces upstream, so we don't want a same-named plugin and
-		// provider to alias each other.
+		// provider to alias each other. The name is the one the host lists
+		// the extension under; see installedName.
 		installedByKey := map[string]installedExtension{}
 		for _, ie := range installed {
 			installedByKey[ie.Type+":"+ie.Name] = ie
@@ -689,7 +690,7 @@ func makeSummaryHandler(cache *catalogCache, icons *iconProxy) http.HandlerFunc 
 			out.InstalledError = installedErr.Error()
 		}
 		for _, ext := range index.Extensions {
-			ie, ok := installedByKey[ext.Type+":"+ext.Name]
+			ie, ok := installedByKey[ext.Type+":"+installedName(ext)]
 			ext.Installed = ok
 			if ok && ie.Version != "" {
 				ext.InstalledVersion = ie.Version
@@ -708,6 +709,20 @@ func makeSummaryHandler(cache *catalogCache, icons *iconProxy) http.HandlerFunc 
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}
+}
+
+// installedName is the name the host lists an installed catalog entry under.
+// A provider is listed under its Provider CR name, which the index gives as
+// provider.providerName and which can differ from the entry name (entry
+// "percona-postgresql" installs Provider "provider-percona-postgresql").
+// Entries without it, and plugins, are listed under the entry name.
+func installedName(ext extensionSummary) string {
+	if ext.Type == "provider" {
+		if name, ok := ext.Provider["providerName"].(string); ok && name != "" {
+			return name
+		}
+	}
+	return ext.Name
 }
 
 // ---------------------------------------------------------------------------
