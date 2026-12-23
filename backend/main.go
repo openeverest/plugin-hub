@@ -61,6 +61,13 @@ const (
 	iconCacheMaxItems   = 512
 	iconPositiveTTL     = 24 * time.Hour
 	iconNegativeTTL     = 5 * time.Minute
+
+	// failedFetchTTL is how long a failed upstream fetch is remembered before
+	// the next request tries upstream again. Without it an air-gapped install
+	// waits the full upstreamFetchTimeout on every page load. A minute caps
+	// that at one stalled request per minute, and still picks the catalog up
+	// soon after the network comes back.
+	failedFetchTTL = time.Minute
 )
 
 // ---------------------------------------------------------------------------
@@ -139,22 +146,24 @@ func newCatalogCache(url string, ttl time.Duration) *catalogCache {
 }
 
 // get returns the catalog body, a flag indicating whether it was served from
-// stale cache, and any error. If the cache is fresh it returns immediately
-// without an upstream call.
+// stale cache, and any error. If the cache is fresh, or the last upstream
+// fetch failed less than failedFetchTTL ago, it returns immediately without an
+// upstream call: the last good body as stale if there is one, otherwise the
+// remembered error.
 func (c *catalogCache) get() (body []byte, stale bool, err error) {
 	c.mu.RLock()
-	if c.body != nil && time.Since(c.fetchedAt) < c.ttl {
-		body = c.body
-		c.mu.RUnlock()
-		return body, false, nil
-	}
+	body, stale, ok, err := c.cachedLocked()
 	c.mu.RUnlock()
+	if ok {
+		return body, stale, err
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Re-check after acquiring the write lock.
-	if c.body != nil && time.Since(c.fetchedAt) < c.ttl {
-		return c.body, false, nil
+	// Re-check after acquiring the write lock: requests that queued behind a
+	// fetch get its result instead of fetching again.
+	if body, stale, ok, err := c.cachedLocked(); ok {
+		return body, stale, err
 	}
 
 	fresh, fetchErr := c.fetchLocked()
@@ -172,6 +181,21 @@ func (c *catalogCache) get() (body []byte, stale bool, err error) {
 		return c.body, true, nil
 	}
 	return nil, false, fetchErr
+}
+
+// cachedLocked answers from the cache when it can; ok is false when the
+// caller has to fetch upstream. The caller holds c.mu.
+func (c *catalogCache) cachedLocked() (body []byte, stale, ok bool, err error) {
+	if c.body != nil && time.Since(c.fetchedAt) < c.ttl {
+		return c.body, false, true, nil
+	}
+	if c.lastErr != nil && time.Since(c.lastErrAt) < failedFetchTTL {
+		if c.body != nil {
+			return c.body, true, true, nil
+		}
+		return nil, false, true, c.lastErr
+	}
+	return nil, false, false, nil
 }
 
 func (c *catalogCache) fetchLocked() ([]byte, error) {
