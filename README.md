@@ -3,6 +3,7 @@
 The Hub plugin for [OpenEverest](https://github.com/openeverest/openeverest). It surfaces every plugin, provider and integration published in the [official catalog](https://github.com/openeverest/hub) and shows which ones are currently installed on your cluster.
 
 - **Sidebar entry + dedicated route** registered as an OpenEverest generic plugin.
+- **Extension catalog link.** The Plugin CR declares an `extensionCatalog` extension point (label "Plugin Hub", path `/providers`), so OpenEverest can link to the hub's provider list, for example from the Databases page when no provider is installed, without loading the hub's bundle or naming the hub.
 - **Searchable, filterable table** of all catalog entries (plugins, providers and integrations) with install status, default-channel version, categories, and a per-entry detail drawer.
 - **Deep-linkable URLs** under `/plugins/plugin-hub/`:
 
