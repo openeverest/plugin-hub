@@ -134,6 +134,12 @@ describe('compatibility helpers', () => {
 
   it('builds Helm commands for a given release', () => {
     expect(helmInstallCommand(checked, '0.7.0')).toContain('--version 0.7.0');
+    expect(
+      helmInstallCommand({
+        ...checked,
+        install: { helm: { defaultValues: { openeverest: { enabled: true }, 'image.tag': '1' } } },
+      })
+    ).toContain(' \\\n  --set openeverest.enabled=true \\\n  --set image.tag=1');
     expect(helmInstallCommand(checked)).toContain('--version 0.8.0');
     expect(helmUpgradeCommand(checked, '0.7.0')).toContain('--version 0.7.0');
   });

@@ -116,10 +116,20 @@ export function helmInstallCommand(entry: CatalogEntry, version?: string | null)
   const release = entry.install?.helm?.releaseName ?? entry.name;
   const namespace = entry.install?.helm?.namespace ?? 'everest-system';
   return [
-    `helm install ${release} ${ref} \\`,
-    `  --version ${version} \\`,
+    `helm install ${release} ${ref}`,
+    `  --version ${version}`,
     `  -n ${namespace}`,
-  ].join('\n');
+    ...setFlags(entry.install?.helm?.defaultValues),
+  ].join(' \\\n');
+}
+
+// --set flags for a catalog entry's defaultValues, whose maps are nested values.
+export function setFlags(values: Record<string, unknown> | undefined, prefix = ''): string[] {
+  return Object.entries(values ?? {}).flatMap(([key, value]) =>
+    value !== null && typeof value === 'object'
+      ? setFlags(value as Record<string, unknown>, `${prefix}${key}.`)
+      : [`  --set ${prefix}${key}=${value}`]
+  );
 }
 
 interface ParsedVersion {
