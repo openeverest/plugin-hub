@@ -35,6 +35,13 @@ plugin:
       path: /plugin-hub
       label: Plugin Hub
       icon: "/icon.png"
+    # Lets OpenEverest link to the hub's provider list, for example from the
+    # Databases page when no provider is installed, without loading this
+    # plugin's bundle. The path is relative to the plugin's page,
+    # /plugins/<plugin name>.
+    - type: extensionCatalog
+      path: /providers
+      label: Plugin Hub
 
 # Optional override for the Everest API URL. When left empty the backend
 # targets the stable in-cluster DNS name
