@@ -10,11 +10,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/openeverest/openeverest/v2/contract"
+	backupv1 "github.com/openeverest/openeverest/api/v2/backup/v1"
+	"github.com/openeverest/openeverest/api/v2/contract"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const useExistingRequirement = "existing"
@@ -69,9 +69,7 @@ type solutionResources struct {
 	backupStorages []unstructured.Unstructured
 }
 
-var backupStorageGVR = schema.GroupVersionResource{
-	Group: "backup.openeverest.io", Version: "v1alpha1", Resource: "backupstorages",
-}
+var backupStorageGVR = backupv1.GroupVersion.WithResource("backupstorages")
 
 func (i *installer) discoverSolutionResources(
 	ctx context.Context,

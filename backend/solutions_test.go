@@ -210,7 +210,7 @@ func TestBuildSolutionPlanRetriesFailedUpgrade(t *testing.T) {
 
 func backupStorage(namespace, name, storageType string) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "backup.openeverest.io/v1alpha1",
+		"apiVersion": "backup.openeverest.io/v1",
 		"kind":       "BackupStorage",
 		"metadata": map[string]any{
 			"name": name, "namespace": namespace,
@@ -223,7 +223,7 @@ func backupStorage(namespace, name, storageType string) unstructured.Unstructure
 
 func backupStorageClassRef(namespace, name, storageClass string) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "backup.openeverest.io/v1alpha1",
+		"apiVersion": "backup.openeverest.io/v1",
 		"kind":       "BackupStorage",
 		"metadata": map[string]any{
 			"name": name, "namespace": namespace, "generation": int64(2),

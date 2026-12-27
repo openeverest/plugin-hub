@@ -45,7 +45,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/openeverest/openeverest/v2/contract"
+	"github.com/openeverest/openeverest/api/v2/contract"
+	oecorev1 "github.com/openeverest/openeverest/api/v2/core/v1"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -59,7 +60,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
 )
@@ -925,7 +925,7 @@ func (i *installer) uninstall(_ context.Context, t installTarget, confirm string
 	return info, nil
 }
 
-var instanceGVR = schema.GroupVersionResource{Group: "core.openeverest.io", Version: "v1alpha1", Resource: "instances"}
+var instanceGVR = oecorev1.GroupVersion.WithResource("instances")
 
 // instancesUsing lists "<namespace>/<name>" of every Instance whose
 // spec.providerRef.name matches. It uses the plugin's own ServiceAccount, so
