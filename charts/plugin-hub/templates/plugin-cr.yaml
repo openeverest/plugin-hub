@@ -1,4 +1,4 @@
-apiVersion: extensions.openeverest.io/v1alpha1
+apiVersion: {{ .Values.plugin.apiVersion | default "extensions.openeverest.io/v1alpha1" }}
 kind: Plugin
 metadata:
   name: {{ .Chart.Name }}

@@ -22,6 +22,10 @@ service:
   port: 8080
 
 plugin:
+  # apiVersion of the Plugin object. The default is the version the latest
+  # released OpenEverest serves. The core chart sets
+  # extensions.openeverest.io/v1 once its CRDs serve only v1.
+  apiVersion: extensions.openeverest.io/v1alpha1
   displayName: "Plugin Hub"
   description: "Browse available OpenEverest plugins and providers from the official hub catalog and see which are installed on this cluster."
   vendor: "OpenEverest"
