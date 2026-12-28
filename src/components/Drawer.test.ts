@@ -278,7 +278,7 @@ describe('Drawer for plugin-hub itself', () => {
     namespace: 'everest-system',
     parentChart: 'openeverest',
     parentChartVersion: '2.0.0',
-    parentChartRepository: 'https://openeverest.github.io/helm-charts',
+    parentChartRepository: 'oci://ghcr.io/openeverest/charts',
     chartVersion: '0.1.18',
     version: '0.1.18',
     valuesPath: 'plugin-hub.image.tag',
@@ -302,6 +302,7 @@ describe('Drawer for plugin-hub itself', () => {
       'plugin-hub 0.2.0 needs plugin-hub chart 0.2.0 or later'
     );
     expect(screen.getByText(/--set plugin-hub.image.tag=0.1.20/)).toBeTruthy();
+    expect(screen.getByText(/helm upgrade everest oci:\/\/ghcr.io\/openeverest\/charts\/openeverest/)).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('plugin-hub-self-update-now'));
     expect(screen.getByText(/keeps openeverest 2.0.0 and its values/)).toBeTruthy();

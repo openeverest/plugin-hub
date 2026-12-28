@@ -92,8 +92,10 @@ installer:
   enabled: true
   clusterRole: cluster-admin
   # Where the hub pulls the OpenEverest chart it is bundled in from, to update
-  # its own image (https:// or oci://). Empty: the OpenEverest chart
-  # repository, https://openeverest.github.io/helm-charts.
+  # its own image (https:// or oci://). Empty: oci://ghcr.io/openeverest/charts,
+  # where core's release publishes it, except for the previews released before
+  # the chart moved to core (2.0.0-dev.1 to dev.4, 2.0.0-alpha.1, alpha.2),
+  # which are pulled from https://openeverest.github.io/helm-charts.
   coreChartRepository: ""
 
 # Extra environment variables, volumes and volume mounts for the plugin-hub

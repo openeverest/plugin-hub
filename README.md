@@ -66,7 +66,7 @@ Edit `charts/plugin-hub/values.yaml` (or pass `--set` flags):
 | `cacheTTLSeconds` | Catalog cache TTL (seconds) | `300` when empty |
 | `installer.enabled` | One-click install/upgrade/uninstall from the UI (grants the plugin cluster-wide rights — see below). Set to `false` to opt out | `true` |
 | `installer.clusterRole` | ClusterRole bound to the plugin's ServiceAccount when the installer is enabled | `cluster-admin` |
-| `installer.coreChartRepository` | Repository (`https://` or `oci://`) the hub pulls the OpenEverest chart from to [update itself](#updating-plugin-hub-itself) when bundled in it | `https://openeverest.github.io/helm-charts` when empty |
+| `installer.coreChartRepository` | Repository (`https://` or `oci://`) the hub pulls the OpenEverest chart from to [update itself](#updating-plugin-hub-itself) when bundled in it | When empty, `oci://ghcr.io/openeverest/charts`, where core's release publishes the chart; for the previews released before that (2.0.0-dev.1 to dev.4, 2.0.0-alpha.1, 2.0.0-alpha.2), `https://openeverest.github.io/helm-charts` |
 | `openshift.requiredSCC` | SCC pinned via the `openshift.io/required-scc` pod annotation (OpenShift ≥ 4.14; ignored elsewhere). `""` drops it | `restricted-v2` |
 | `extraEnv` | Extra environment variables for the container. Don't repeat one the chart sets; use its value instead | `[]` |
 | `extraVolumes` | Extra volumes for the pod | `[]` |
@@ -98,9 +98,10 @@ Disabling the installer removes its ClusterRoleBinding and makes the hub browse-
 helm upgrade plugin-hub oci://ghcr.io/openeverest/charts/plugin-hub \
   -n openeverest-system --reuse-values --set installer.enabled=false
 
-# plugin-hub bundled with the OpenEverest chart
-helm upgrade everest-core openeverest/openeverest \
-  -n everest-system --reuse-values --set plugin-hub.installer.enabled=false
+# plugin-hub bundled with the OpenEverest chart (use your release's name,
+# namespace and version)
+helm upgrade openeverest oci://ghcr.io/openeverest/charts/openeverest \
+  -n openeverest-system --version <version> --reuse-values --set plugin-hub.installer.enabled=false
 ```
 
 For local development, set `INSTALLER_ENABLED=false` in `dev/.env` (this repo's Tilt setup) or `enablePluginHubInstaller: false` in `dev/config.yaml` (OpenEverest core's Tilt setup).
@@ -130,7 +131,7 @@ For local development, set `INSTALLER_ENABLED=false` in `dev/.env` (this repo's 
 
 An admin can update plugin-hub from its own drawer (**Update to &lt;version&gt;**, `POST /api/self-update`). How depends on how it is deployed:
 
-- **Bundled in the OpenEverest chart** (the default): a subchart cannot be upgraded on its own, so the hub upgrades the release it runs in with the chart that release already runs, keeping its values (`--reuse-values`) and changing only `plugin-hub.image.tag`. Helm does not store subcharts in a release, so the hub pulls that chart, at the release's version, from `installer.coreChartRepository`, and refuses unless its templates are the stored ones and it bundles the plugin-hub chart that is running; the drawer shows the equivalent `helm upgrade` command for that case.
+- **Bundled in the OpenEverest chart** (the default): a subchart cannot be upgraded on its own, so the hub upgrades the release it runs in with the chart that release already runs, keeping its values (`--reuse-values`) and changing only `plugin-hub.image.tag`. Helm does not store subcharts in a release, so the hub pulls that chart, at the release's version, from `installer.coreChartRepository` (by default `oci://ghcr.io/openeverest/charts`, or `https://openeverest.github.io/helm-charts` for a preview released before core published the chart), and refuses unless its templates are the stored ones and it bundles the plugin-hub chart that is running; the drawer shows the equivalent `helm upgrade` command for that case.
 - **Its own release**: the hub upgrades that release to the new plugin-hub chart, like any other extension.
 - **No Helm release** (Argo CD, OLM): the hub changes nothing and shows the value to set where it is deployed.
 

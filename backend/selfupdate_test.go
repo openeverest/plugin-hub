@@ -125,11 +125,35 @@ func TestBundledVersion(t *testing.T) {
 func TestManualUpdateCommand(t *testing.T) {
 	ref, repo := chartLocation(defaultCoreChartRepo, "openeverest")
 	assert.Equal(t,
-		"helm upgrade everest openeverest --repo https://openeverest.github.io/helm-charts -n everest-system "+
+		"helm upgrade openeverest oci://ghcr.io/openeverest/charts/openeverest -n openeverest-system "+
 			"--version 2.0.0 --reuse-values --set plugin-hub.image.tag=0.2.0",
-		manualUpdateCommand("everest", "everest-system", ref, repo, "2.0.0", "plugin-hub.image.tag", "0.2.0"))
+		manualUpdateCommand("openeverest", "openeverest-system", ref, repo, "2.0.0", "plugin-hub.image.tag", "0.2.0"))
+
+	ref, repo = chartLocation(previewCoreChartRepo, "openeverest")
+	assert.Equal(t,
+		"helm upgrade everest openeverest --repo https://openeverest.github.io/helm-charts -n everest-system "+
+			"--version 2.0.0-alpha.2 --reuse-values --set plugin-hub.image.tag=0.2.0",
+		manualUpdateCommand("everest", "everest-system", ref, repo, "2.0.0-alpha.2", "plugin-hub.image.tag", "0.2.0"))
 
 	ref, repo = chartLocation("oci://registry.example/charts/", "openeverest")
 	assert.Equal(t, "oci://registry.example/charts/openeverest", ref)
 	assert.Equal(t, "", repo)
+}
+
+func TestCoreChartRepoFor(t *testing.T) {
+	defaults := &installer{}
+	for _, version := range []string{"2.0.0", "2.0.0-rc.1", "2.0.0-beta.1", "2.0.0-alpha.3", "2.1.0", ""} {
+		assert.Equal(t, "oci://ghcr.io/openeverest/charts", defaults.coreChartRepoFor(version), version)
+	}
+	// The previews released before the chart moved to core stay on helm-charts.
+	for _, version := range []string{
+		"2.0.0-dev.1", "2.0.0-dev.2", "2.0.0-dev.3", "2.0.0-dev.4", "2.0.0-alpha.1", "2.0.0-alpha.2",
+	} {
+		assert.Equal(t, "https://openeverest.github.io/helm-charts", defaults.coreChartRepoFor(version), version)
+	}
+
+	// installer.coreChartRepository wins for every version.
+	configured := &installer{coreChartRepo: "https://charts.example"}
+	assert.Equal(t, "https://charts.example", configured.coreChartRepoFor("2.0.0"))
+	assert.Equal(t, "https://charts.example", configured.coreChartRepoFor("2.0.0-alpha.2"))
 }
