@@ -49,8 +49,24 @@ const (
 	// minChartVersionAnnotation, in plugin-hub's Chart.yaml, is the oldest
 	// plugin-hub chart that can run the image of that release.
 	minChartVersionAnnotation = "openeverest.io/min-chart-version"
-	defaultCoreChartRepo      = "https://openeverest.github.io/helm-charts"
+	// defaultCoreChartRepo is where core's release publishes the OpenEverest
+	// chart from 2.0.0 on.
+	defaultCoreChartRepo = "oci://ghcr.io/openeverest/charts"
+	// previewCoreChartRepo serves the OpenEverest 2 previews released before
+	// the chart moved to core, and gets no new v2 release.
+	previewCoreChartRepo = "https://openeverest.github.io/helm-charts"
 )
+
+// previewCoreChartVersions are the OpenEverest chart versions only
+// previewCoreChartRepo serves.
+var previewCoreChartVersions = map[string]bool{
+	"2.0.0-dev.1":   true,
+	"2.0.0-dev.2":   true,
+	"2.0.0-dev.3":   true,
+	"2.0.0-dev.4":   true,
+	"2.0.0-alpha.1": true,
+	"2.0.0-alpha.2": true,
+}
 
 // How plugin-hub is deployed, which decides how it updates itself.
 const (
@@ -265,7 +281,7 @@ func (i *installer) planSelfUpdate(ctx context.Context, index extensionIndex, st
 			st.ParentChart = rel.Chart.Metadata.Name
 			st.ParentChartVersion = rel.Chart.Metadata.Version
 		}
-		st.ParentChartRepository = i.coreChartRepo
+		st.ParentChartRepository = i.coreChartRepoFor(st.ParentChartVersion)
 	}
 	if rel != nil {
 		st.Release, st.Namespace = rel.Name, rel.Namespace
@@ -412,24 +428,39 @@ func (i *installer) loadParentChart(opts action.ChartPathOptions, rel *release.R
 		return nil, fmt.Errorf("release %s/%s has no chart", rel.Namespace, rel.Name)
 	}
 	name, version := rel.Chart.Metadata.Name, rel.Chart.Metadata.Version
-	ref, repoURL := chartLocation(i.coreChartRepo, name)
+	repo := i.coreChartRepoFor(version)
+	ref, repoURL := chartLocation(repo, name)
 	manual := "update plugin-hub with helm: " + manualUpdateCommand(rel.Name, rel.Namespace, ref, repoURL, version,
 		i.imageTagPath(true), target)
 	opts.Version = version
 	opts.RepoURL = repoURL
 	ch, err := i.loadChart(&opts, ref)
 	if err != nil {
-		return nil, errConflict{fmt.Sprintf("could not pull %s %s from %s (%v); %s", name, version, i.coreChartRepo, err, manual)}
+		return nil, errConflict{fmt.Sprintf("could not pull %s %s from %s (%v); %s", name, version, repo, err, manual)}
 	}
 	if err := sameChart(rel.Chart, ch); err != nil {
 		return nil, errConflict{fmt.Sprintf("%s %s from %s is not the chart release %s/%s runs: %v; %s",
-			name, version, i.coreChartRepo, rel.Namespace, rel.Name, err, manual)}
+			name, version, repo, rel.Namespace, rel.Name, err, manual)}
 	}
 	if got := bundledVersion(ch); got != i.selfChartVersion {
 		return nil, errConflict{fmt.Sprintf("%s %s from %s bundles plugin-hub chart %s, but %s is running; %s",
-			name, version, i.coreChartRepo, orUnknown(got), orUnknown(i.selfChartVersion), manual)}
+			name, version, repo, orUnknown(got), orUnknown(i.selfChartVersion), manual)}
 	}
 	return ch, nil
+}
+
+// coreChartRepoFor is the repository the OpenEverest chart at version is
+// pulled from: the one configured, else the preview repository for a preview
+// it serves, else the repository core's release publishes to.
+func (i *installer) coreChartRepoFor(version string) string {
+	switch {
+	case i.coreChartRepo != "":
+		return i.coreChartRepo
+	case previewCoreChartVersions[version]:
+		return previewCoreChartRepo
+	default:
+		return defaultCoreChartRepo
+	}
 }
 
 // chartLocation is the reference and repository URL Helm pulls chart name

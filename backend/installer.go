@@ -96,7 +96,8 @@ type installer struct {
 	// plugin-hub's values in its parent chart.
 	selfTemplatePath string
 	// coreChartRepo is where the chart plugin-hub is bundled in is pulled
-	// from to update the image (see selfupdate.go).
+	// from to update the image (see selfupdate.go). Empty picks one by the
+	// chart's version (coreChartRepoFor).
 	coreChartRepo string
 
 	settings *cli.EnvSettings
@@ -123,9 +124,6 @@ func newInstaller() *installer {
 		coreChartRepo:    os.Getenv("PLUGIN_HUB_CORE_CHART_REPO"),
 		crds:             clusterCRDGetter,
 		dynamicClient:    clusterDynamicClient,
-	}
-	if inst.coreChartRepo == "" {
-		inst.coreChartRepo = defaultCoreChartRepo
 	}
 	if !inst.enabled {
 		return inst
