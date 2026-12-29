@@ -90,6 +90,33 @@ installer:
   # repository, https://openeverest.github.io/helm-charts.
   coreChartRepository: ""
 
+# Extra environment variables, volumes and volume mounts for the plugin-hub
+# container, for what the chart has no value for. For example, to trust a
+# private CA when calling OpenEverest over TLS, mount the CA certificate and
+# point SSL_CERT_DIR at it; the Go backend then trusts every certificate in
+# that directory as well as the image's system roots:
+#
+#   extraEnv:
+#     - name: SSL_CERT_DIR
+#       value: /etc/openeverest/ca
+#   extraVolumes:
+#     - name: openeverest-ca
+#       secret:
+#         secretName: openeverest-ca
+#         items:
+#           - key: ca.crt
+#             path: ca.crt
+#   extraVolumeMounts:
+#     - name: openeverest-ca
+#       mountPath: /etc/openeverest/ca
+#       readOnly: true
+#
+# Don't repeat a variable the chart sets (use its value instead): duplicate
+# names break Helm's upgrade patches.
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+
 resources:
   limits:
     cpu: 200m

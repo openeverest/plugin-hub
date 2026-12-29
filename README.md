@@ -67,6 +67,9 @@ Edit `charts/plugin-hub/values.yaml` (or pass `--set` flags):
 | `installer.clusterRole` | ClusterRole bound to the plugin's ServiceAccount when the installer is enabled | `cluster-admin` |
 | `installer.coreChartRepository` | Repository (`https://` or `oci://`) the hub pulls the OpenEverest chart from to [update itself](#updating-plugin-hub-itself) when bundled in it | `https://openeverest.github.io/helm-charts` when empty |
 | `openshift.requiredSCC` | SCC pinned via the `openshift.io/required-scc` pod annotation (OpenShift ≥ 4.14; ignored elsewhere). `""` drops it | `restricted-v2` |
+| `extraEnv` | Extra environment variables for the container. Don't repeat one the chart sets; use its value instead | `[]` |
+| `extraVolumes` | Extra volumes for the pod | `[]` |
+| `extraVolumeMounts` | Extra volume mounts for the container | `[]` |
 
 The pod meets the `restricted` Pod Security Standard and OpenShift's `restricted-v2` SCC with no cluster detection: the image runs as `USER 65532:65532` and the chart sets no fixed UID/GID, so OpenShift can assign one from the namespace range.
 
@@ -79,7 +82,7 @@ OpenEverest publishes nothing for extensions to discover: plugin-hub is told whe
 
 Bundled in the OpenEverest chart, plugin-hub runs in OpenEverest's namespace, so the defaults work unless `server.service.name`, `server.service.port` or `server.tls.enabled` changed. Then set `plugin-hub.openeverest.url` in the OpenEverest chart's values. The backend reaches OpenEverest by the Service's DNS name, never by the `*_SERVICE_HOST` variables Kubernetes injects, which go stale when the Service is recreated; the chart turns them off (`enableServiceLinks: false`).
 
-**OpenEverest with TLS on its server.** plugin-hub trusts only the system's certificate authorities, and no public authority issues certificates for `*.svc` names, so it cannot call `https://<service>.<namespace>.svc`. With `server.tls.enabled`, set `openeverest.url` to a URL with a publicly trusted certificate, such as the Ingress hostname, or disable plugin-hub (`plugins.hub.enabled=false` in the core chart). Support for a private CA may come later. When the backend cannot reach OpenEverest, or does not trust its certificate, its error names `openeverest.url`.
+**OpenEverest with TLS on its server.** plugin-hub trusts only the system's certificate authorities, and no public authority issues certificates for `*.svc` names, so it cannot call `https://<service>.<namespace>.svc`. With `server.tls.enabled`, set `openeverest.url` to a URL with a publicly trusted certificate, such as the Ingress hostname, or disable plugin-hub (`plugins.hub.enabled=false` in the core chart). Support for a private CA may come later; until then, a cluster that runs one can mount its CA certificate with `extraVolumes` and `extraVolumeMounts` and point `SSL_CERT_DIR` at the directory with `extraEnv` (the example is in `values.yaml`), as long as the server's certificate is valid for the host in `openeverest.url`. When the backend cannot reach OpenEverest, or does not trust its certificate, its error names `openeverest.url`.
 
 ## One-click install, upgrade & uninstall
 
