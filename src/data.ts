@@ -55,6 +55,35 @@ export function installedName(entry: CatalogEntry): string {
   return (entry.type === 'provider' && entry.provider?.providerName) || entry.name;
 }
 
+// LEGACY_PROVIDER_PREFIX is the prefix Provider CRs carried before OpenEverest 2
+// named them after the bare engine (openeverest/openeverest#4189).
+const LEGACY_PROVIDER_PREFIX = 'provider-';
+
+// installedNames lists the names the host may list an installed catalog entry
+// under, preferred first. A provider also counts as installed under its
+// pre-rename name provider-<name>: a cluster still running a release from
+// before the rename has the old Provider while the index gives the new one.
+// While an upgrade replaces the old Provider both exist, and the new one wins.
+// The backend matches the same names (providerNames in backend/main.go).
+//
+// The legacy form can be dropped after GA: every provider ships the bare name
+// before GA, and pre-GA installs are reinstalled rather than upgraded, so no GA
+// cluster has a provider-<x> Provider.
+export function installedNames(entry: CatalogEntry): string[] {
+  const name = installedName(entry);
+  if (entry.type !== 'provider' || name.startsWith(LEGACY_PROVIDER_PREFIX)) return [name];
+  return [name, LEGACY_PROVIDER_PREFIX + name];
+}
+
+// findInstalled returns what the host lists for a catalog entry, if anything.
+export function findInstalled<T>(installed: Map<string, T>, entry: CatalogEntry): T | undefined {
+  for (const name of installedNames(entry)) {
+    const item = installed.get(installedKey(entry.type, name));
+    if (item) return item;
+  }
+  return undefined;
+}
+
 const INSTALLER_DISABLED: InstallerStatus = { enabled: false, canInstall: false };
 
 // fetchInstallerStatus never rejects: any failure just hides the install

@@ -327,4 +327,33 @@ describe('Hub page install status', () => {
     });
     expect(await screen.findByText(/2 available · 1 installed/)).toBeTruthy();
   });
+
+  it('matches providers still running under their pre-rename Provider name', async () => {
+    const renamed = (name: string) => ({
+      name,
+      type: 'provider',
+      displayName: name,
+      provider: { providerName: name },
+      artifacts: {
+        chart: { defaultChannel: 'stable', channels: { stable: { ref: `oci://x/${name}`, version: '0.3.0' } } },
+      },
+    });
+    renderHub('providers', {}, {
+      '/api/catalog': {
+        extensions: [renamed('percona-postgresql'), renamed('cassandra'), renamed('seaweedfs')],
+      },
+      '/api/installed': {
+        items: [
+          { name: 'provider-percona-postgresql', type: 'provider', version: '0.2.0' },
+          // Mid-upgrade: the old Provider is still there next to the new one.
+          { name: 'provider-cassandra', type: 'provider', version: '0.2.0' },
+          { name: 'cassandra', type: 'provider', version: '0.3.0' },
+          { name: 'everest-seaweedfs', type: 'provider', version: '0.2.0' },
+        ],
+      },
+    });
+    expect(await screen.findByText(/3 available · 2 installed/)).toBeTruthy();
+    expect(screen.getByText('Update available · 0.2.0 → 0.3.0')).toBeTruthy();
+    expect(screen.getByText('Installed · 0.3.0')).toBeTruthy();
+  });
 });
