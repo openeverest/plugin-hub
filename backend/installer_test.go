@@ -734,3 +734,13 @@ func TestWithCoreValuesLeavesPluginHubAlone(t *testing.T) {
 
 	assert.Equal(t, vals, (&installer{}).withCoreValues(self, vals))
 }
+
+func TestInstallerStatusSaysWhereCoreIs(t *testing.T) {
+	setCoreEnv(t, "", "", "", "everest-system")
+	rec := httptest.NewRecorder()
+	makeInstallerStatusHandler(&installer{}, nil)(rec, httptest.NewRequest(http.MethodGet, "/api/installer", nil))
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"enabled": false, "canInstall": false, "openeverest": {
+		"url": "http://openeverest-server.everest-system.svc:8080", "namespace": "everest-system"}}`, rec.Body.String())
+}

@@ -241,7 +241,16 @@ export interface InstallerStatus {
   self?: string;
   // How plugin-hub itself can be updated (admins only).
   selfUpdate?: SelfUpdateStatus;
+  // Where the hub finds OpenEverest; it passes this to the charts it installs.
+  openeverest?: CoreLocation;
   error?: string;
+}
+
+// Where OpenEverest is, as the extension contract's openeverest.* chart values
+// name it. A missing field is unknown.
+export interface CoreLocation {
+  url?: string;
+  namespace?: string;
 }
 
 // bundled: a dependency of the OpenEverest chart, updated in place by changing

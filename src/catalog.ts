@@ -1,5 +1,5 @@
 // Pure catalog helpers — filtering and chart/version derivation.
-import type { CatalogEntry, FilterState, ReleaseVerdict } from './types';
+import type { CatalogEntry, CoreLocation, FilterState, ReleaseVerdict } from './types';
 
 export function matchesFilter(entry: CatalogEntry, filter: FilterState): boolean {
   if (filter.type !== 'all' && entry.type !== filter.type) return false;
@@ -108,27 +108,41 @@ export function compatibilityLabel(verdict: ReleaseVerdict): string {
   return 'Compatibility cannot be checked';
 }
 
-export function helmInstallCommand(entry: CatalogEntry, version?: string | null): string {
+// Shown when the hub could not say where OpenEverest runs.
+export const CORE_NAMESPACE_PLACEHOLDER = '<openeverest-namespace>';
+
+// The namespace an entry installs into: the catalog's, else the one
+// OpenEverest runs in, as the installer does.
+export function installNamespace(entry: CatalogEntry, core?: CoreLocation): string {
+  return entry.install?.helm?.namespace || core?.namespace || CORE_NAMESPACE_PLACEHOLDER;
+}
+
+// The install command does what one-click install does: the catalog's
+// defaultValues, then where OpenEverest is, which wins over them.
+export function helmInstallCommand(entry: CatalogEntry, version?: string | null, core?: CoreLocation): string {
   const chart = entry.artifacts?.chart;
   const channel = chart?.defaultChannel ?? Object.keys(chart?.channels ?? {})[0] ?? '';
   const ref = chart?.channels?.[channel]?.ref ?? '<chart-ref>';
   version = version || chart?.channels?.[channel]?.version || '<version>';
   const release = entry.install?.helm?.releaseName ?? entry.name;
-  const namespace = entry.install?.helm?.namespace ?? 'everest-system';
   return [
     `helm install ${release} ${ref}`,
     `  --version ${version}`,
-    `  -n ${namespace}`,
+    `  -n ${installNamespace(entry, core)}`,
     ...setFlags(entry.install?.helm?.defaultValues),
+    ...setFlags({ openeverest: { url: core?.url, namespace: core?.namespace } }),
   ].join(' \\\n');
 }
 
-// --set flags for a catalog entry's defaultValues, whose maps are nested values.
+// --set flags for a catalog entry's defaultValues, whose maps are nested
+// values. Undefined values are left out.
 export function setFlags(values: Record<string, unknown> | undefined, prefix = ''): string[] {
   return Object.entries(values ?? {}).flatMap(([key, value]) =>
-    value !== null && typeof value === 'object'
-      ? setFlags(value as Record<string, unknown>, `${prefix}${key}.`)
-      : [`  --set ${prefix}${key}=${value}`]
+    value === undefined
+      ? []
+      : value !== null && typeof value === 'object'
+        ? setFlags(value as Record<string, unknown>, `${prefix}${key}.`)
+        : [`  --set ${prefix}${key}=${value}`]
   );
 }
 
@@ -214,14 +228,16 @@ export function currentVersion(entry: CatalogEntry): string | undefined {
   return entry.runningVersion || entry.release?.chartVersion || entry.installedVersion;
 }
 
-// Generates the helm upgrade command for outdated extensions
-export function helmUpgradeCommand(entry: CatalogEntry, version?: string | null): string {
+// Generates the helm upgrade command for outdated extensions. Without values
+// flags, helm upgrade keeps the release's values, including where OpenEverest
+// is; the one-click upgrade refreshes those.
+export function helmUpgradeCommand(entry: CatalogEntry, version?: string | null, core?: CoreLocation): string {
   const chart = entry.artifacts?.chart;
   const channel = chart?.defaultChannel ?? Object.keys(chart?.channels ?? {})[0] ?? '';
   const ref = chart?.channels?.[channel]?.ref ?? '<chart-ref>';
   version = version || chart?.channels?.[channel]?.version || '<version>';
   const release = entry.install?.helm?.releaseName ?? entry.name;
-  const namespace = entry.install?.helm?.namespace ?? 'everest-system';
+  const namespace = installNamespace(entry, core);
   return [
     `helm upgrade ${release} ${ref} \\`,
     `  --version ${version} \\`,
