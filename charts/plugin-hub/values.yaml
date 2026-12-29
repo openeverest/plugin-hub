@@ -60,8 +60,6 @@ plugin:
 openeverest:
   # Base URL of core's API server, scheme included. Empty:
   # http://openeverest-server.<namespace>.svc:8080, in core's namespace.
-  # Replaces everestAPIURL, which 0.4 still reads (with a warning) when this
-  # is empty and 0.5 drops.
   url: ""
   # Namespace core runs in. Empty: this release's namespace.
   namespace: ""

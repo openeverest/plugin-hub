@@ -21,23 +21,17 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strings"
-	"sync"
+
+	"github.com/openeverest/openeverest/api/v2/contract"
 )
 
 const (
-	// openeverestURLEnv and openeverestNamespaceEnv are contract.URLEnv and
-	// contract.NamespaceEnv. They are copied because the core release this
-	// backend builds against predates them.
-	openeverestURLEnv       = "OPENEVEREST_URL"
-	openeverestNamespaceEnv = "OPENEVEREST_NAMESPACE"
+	openeverestURLEnv       = contract.URLEnv
+	openeverestNamespaceEnv = contract.NamespaceEnv
 	// podNamespaceEnv is this pod's namespace, from the downward API.
 	podNamespaceEnv = "POD_NAMESPACE"
-	// legacyURLEnv is what plugin-hub 0.3 and earlier read (chart value
-	// everestAPIURL). It is still honoured, with a warning, in 0.4 only.
-	legacyURLEnv = "EVEREST_API_URL"
 
 	// Core's API server Service and port in the core chart's defaults.
 	defaultCoreService = "openeverest-server"
@@ -52,8 +46,6 @@ const (
 var errNoCoreURL = errors.New("the OpenEverest URL is not configured: set " + urlSetting +
 	", or " + podNamespaceEnv + " to the namespace core runs in")
 
-var legacyURLWarning sync.Once
-
 // coreNamespace is the namespace OpenEverest core runs in:
 // OPENEVEREST_NAMESPACE, else this pod's namespace.
 func coreNamespace() string {
@@ -64,31 +56,16 @@ func coreNamespace() string {
 }
 
 // openeverestURL is the base URL of core's API server, without a trailing
-// slash: OPENEVEREST_URL, else the deprecated EVEREST_API_URL, else
+// slash: OPENEVEREST_URL, else
 // http://openeverest-server.<core namespace>.svc:8080. It is "" only when no
 // namespace is known either.
 //
-// The Service's DNS name, not the EVEREST_SERVICE_HOST-style variables
+// The Service's DNS name, not the OPENEVEREST_SERVER_SERVICE_HOST-style variables
 // Kubernetes injects: those are a snapshot of the ClusterIP taken when this
 // pod started, and go stale when the Service is recreated. The chart turns
 // them off (enableServiceLinks: false).
 func openeverestURL() string {
-	url := strings.TrimSpace(os.Getenv(openeverestURLEnv))
-	if legacy := strings.TrimSpace(os.Getenv(legacyURLEnv)); legacy != "" {
-		legacyURLWarning.Do(func() {
-			if url != "" {
-				log.Printf("warning: %s is ignored because %s is set; remove the chart value everestAPIURL",
-					legacyURLEnv, openeverestURLEnv)
-				return
-			}
-			log.Printf("warning: %s (chart value everestAPIURL) is deprecated and will be removed in "+
-				"plugin-hub 0.5; set %s instead", legacyURLEnv, urlSetting)
-		})
-		if url == "" {
-			url = legacy
-		}
-	}
-	if url != "" {
+	if url := strings.TrimSpace(os.Getenv(openeverestURLEnv)); url != "" {
 		return strings.TrimRight(url, "/")
 	}
 	ns := coreNamespace()

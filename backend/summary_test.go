@@ -38,8 +38,7 @@ func TestSummaryMatchesInstalledProvidersOnProviderName(t *testing.T) {
 	}))
 	defer everest.Close()
 	t.Setenv(openeverestURLEnv, everest.URL)
-	t.Setenv(legacyURLEnv, "")
-	t.Setenv("EVEREST_CLUSTER_NAME", "")
+	t.Setenv("OPENEVEREST_CLUSTER_NAME", "")
 
 	rec := httptest.NewRecorder()
 	makeSummaryHandler(newCatalogCache(hub.URL, time.Minute), newIconInliner())(

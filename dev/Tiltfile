@@ -48,7 +48,7 @@ openeverest_helm_repo = os.getenv(
     'OPENEVEREST_HELM_REPO', 'https://openeverest.io/openeverest')
 
 # Namespaces.
-everest_namespace = os.getenv('EVEREST_NAMESPACE', 'openeverest-system')
+openeverest_namespace = os.getenv('OPENEVEREST_NAMESPACE', 'openeverest-system')
 plugin_namespace = os.getenv('PLUGIN_NAMESPACE', 'openeverest-system')
 
 # Command that builds the ESM frontend bundle into dist/main.js.
@@ -56,9 +56,8 @@ hub_build_cmd = os.getenv('HUB_BUILD_CMD', 'npm run build')
 
 # Optional override for the OpenEverest URL the backend calls (chart value
 # openeverest.url). Empty uses the chart default,
-# http://openeverest-server.<core namespace>.svc:8080. EVEREST_API_URL is the
-# old name of this setting.
-openeverest_url = os.getenv('OPENEVEREST_URL', os.getenv('EVEREST_API_URL', ''))
+# http://openeverest-server.<core namespace>.svc:8080.
+openeverest_url = os.getenv('OPENEVEREST_URL', '')
 
 # One-click install/upgrade/uninstall from the UI (binds the plugin to
 # cluster-admin). On by default; set INSTALLER_ENABLED=false to opt out.
@@ -128,7 +127,7 @@ if install_openeverest:
         'openeverest',
         'openeverest-repo/openeverest',
         release_name='everest',
-        namespace=everest_namespace,
+        namespace=openeverest_namespace,
         flags=core_flags,
         port_forwards=[port_forward(8080, 8080, 'Everest UI/API')],
         resource_deps=['openeverest-repo'],
@@ -184,8 +183,8 @@ plugin_flags = [
 if openeverest_url:
     plugin_flags = plugin_flags + ['--set', 'openeverest.url={0}'.format(openeverest_url)]
 # Core runs in the plugin's namespace unless told otherwise.
-if everest_namespace != plugin_namespace:
-    plugin_flags = plugin_flags + ['--set', 'openeverest.namespace={0}'.format(everest_namespace)]
+if openeverest_namespace != plugin_namespace:
+    plugin_flags = plugin_flags + ['--set', 'openeverest.namespace={0}'.format(openeverest_namespace)]
 plugin_flags = plugin_flags + ['--set', 'installer.enabled={0}'.format(str(installer_enabled).lower())]
 
 plugin_resource_deps = ['plugin-hub-frontend']
