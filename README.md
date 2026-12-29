@@ -61,9 +61,9 @@ Edit `charts/plugin-hub/values.yaml` (or pass `--set` flags):
 | `plugin.enabled` | Enable/disable the plugin | `true` |
 | `openeverest.url` | Base URL of the OpenEverest API server, scheme included — see [Finding OpenEverest](#finding-openeverest) | `http://openeverest-server.<namespace>.svc:8080` when empty |
 | `openeverest.namespace` | Namespace OpenEverest runs in | the release's namespace when empty |
-| `everestAPIURL` | Deprecated: renamed to `openeverest.url`. Read when `openeverest.url` is empty, with a warning in the log; removed in 0.5 | unset |
 | `hubIndexURL` | Override the catalog index URL | official hub when empty |
 | `cacheTTLSeconds` | Catalog cache TTL (seconds) | `300` when empty |
+| `clusterName` | Cluster the backend lists installed extensions in (env `OPENEVEREST_CLUSTER_NAME`) | `main` when empty |
 | `installer.enabled` | One-click install/upgrade/uninstall from the UI (grants the plugin cluster-wide rights — see below). Set to `false` to opt out | `true` |
 | `installer.clusterRole` | ClusterRole bound to the plugin's ServiceAccount when the installer is enabled | `cluster-admin` |
 | `installer.coreChartRepository` | Repository (`https://` or `oci://`) the hub pulls the OpenEverest chart from to [update itself](#updating-plugin-hub-itself) when bundled in it | When empty, `oci://ghcr.io/openeverest/charts`, where core's release publishes the chart; for the previews released before that (2.0.0-dev.1 to dev.4, 2.0.0-alpha.1, 2.0.0-alpha.2), `https://openeverest.github.io/helm-charts` |
@@ -82,6 +82,8 @@ OpenEverest publishes nothing for extensions to discover: plugin-hub is told whe
 - `openeverest.namespace` (env `OPENEVEREST_NAMESPACE`): the namespace OpenEverest runs in. Empty means the release's own namespace.
 
 Bundled in the OpenEverest chart, plugin-hub runs in OpenEverest's namespace, so the defaults work unless `server.service.name`, `server.service.port` or `server.tls.enabled` changed. Then set `plugin-hub.openeverest.url` in the OpenEverest chart's values. The backend reaches OpenEverest by the Service's DNS name, never by the `*_SERVICE_HOST` variables Kubernetes injects, which go stale when the Service is recreated; the chart turns them off (`enableServiceLinks: false`).
+
+plugin-hub 0.5 refuses `everestAPIURL`, which 0.4 read as a deprecated name of `openeverest.url`: set `openeverest.url` instead, or nothing when the defaults work.
 
 **OpenEverest with TLS on its server.** plugin-hub trusts only the system's certificate authorities, and no public authority issues certificates for `*.svc` names, so it cannot call `https://<service>.<namespace>.svc`. With `server.tls.enabled`, set `openeverest.url` to a URL with a publicly trusted certificate, such as the Ingress hostname, or disable plugin-hub (`plugins.hub.enabled=false` in the core chart). Support for a private CA may come later; until then, a cluster that runs one can mount its CA certificate with `extraVolumes` and `extraVolumeMounts` and point `SSL_CERT_DIR` at the directory with `extraEnv` (the example is in `values.yaml`), as long as the server's certificate is valid for the host in `openeverest.url`. When the backend cannot reach OpenEverest, or does not trust its certificate, its error names `openeverest.url`.
 
@@ -209,7 +211,7 @@ docker build -t plugin-hub:dev .
                       │  (main.js)         │
                       └────────┬───────────┘
                                │ pluginFetch('/api/summary')
-                               │ → host proxy adds X-Everest-User JWT
+                               │ → host proxy adds the delegated token
                                ▼
             ┌──────────────────────────────────────┐
             │  plugin-hub backend (Go)             │

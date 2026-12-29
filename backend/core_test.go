@@ -10,10 +10,9 @@ import (
 )
 
 // setCoreEnv sets every variable that says where core is, "" meaning unset.
-func setCoreEnv(t *testing.T, url, legacyURL, namespace, podNamespace string) {
+func setCoreEnv(t *testing.T, url, namespace, podNamespace string) {
 	t.Helper()
 	t.Setenv(openeverestURLEnv, url)
-	t.Setenv(legacyURLEnv, legacyURL)
 	t.Setenv(openeverestNamespaceEnv, namespace)
 	t.Setenv(podNamespaceEnv, podNamespace)
 }
@@ -28,7 +27,7 @@ func TestCoreNamespace(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			setCoreEnv(t, "", "", tc.namespace, tc.podNamespace)
+			setCoreEnv(t, "", tc.namespace, tc.podNamespace)
 			assert.Equal(t, tc.want, coreNamespace())
 		})
 	}
@@ -36,19 +35,11 @@ func TestCoreNamespace(t *testing.T) {
 
 func TestOpenEverestURL(t *testing.T) {
 	cases := []struct {
-		name, url, legacyURL, namespace, podNamespace, want string
+		name, url, namespace, podNamespace, want string
 	}{
 		{
 			name: "configured", url: "https://everest.example.com/", podNamespace: "openeverest-system",
 			want: "https://everest.example.com",
-		},
-		{
-			name: "configured wins over the deprecated variable", url: "http://core.ns.svc:8080",
-			legacyURL: "http://everest.everest-system.svc.cluster.local:8080", want: "http://core.ns.svc:8080",
-		},
-		{
-			name: "deprecated variable", legacyURL: "http://everest.everest-system.svc.cluster.local:8080/",
-			podNamespace: "openeverest-system", want: "http://everest.everest-system.svc.cluster.local:8080",
 		},
 		{
 			name: "default Service in the own namespace", podNamespace: "openeverest-system",
@@ -62,7 +53,7 @@ func TestOpenEverestURL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			setCoreEnv(t, tc.url, tc.legacyURL, tc.namespace, tc.podNamespace)
+			setCoreEnv(t, tc.url, tc.namespace, tc.podNamespace)
 			assert.Equal(t, tc.want, openeverestURL())
 		})
 	}
@@ -96,7 +87,44 @@ func TestCoreRequestErrorNamesTheSetting(t *testing.T) {
 }
 
 func TestResolveCallerWithoutCoreURL(t *testing.T) {
-	setCoreEnv(t, "", "", "", "")
+	setCoreEnv(t, "", "", "")
 	_, err := resolveCaller("Bearer token")
 	require.ErrorIs(t, err, errNoCoreURL)
+}
+
+func TestResolveAuthHeader(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{
+			name:    "delegated user token from core's plugin proxy",
+			headers: map[string]string{"OpenEverest-Delegated-Token": "delegated"},
+			want:    "Bearer delegated",
+		},
+		{
+			name: "the delegated token wins",
+			headers: map[string]string{
+				"OpenEverest-Delegated-Token": "delegated",
+				"Authorization":               "Bearer direct",
+			},
+			want: "Bearer delegated",
+		},
+		{
+			name:    "a direct request's Authorization header",
+			headers: map[string]string{"Authorization": "Bearer direct"},
+			want:    "Bearer direct",
+		},
+		{name: "none"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+			for k, v := range tc.headers {
+				r.Header.Set(k, v)
+			}
+			assert.Equal(t, tc.want, resolveAuthHeader(r))
+		})
+	}
 }

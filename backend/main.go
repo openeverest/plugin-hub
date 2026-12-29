@@ -8,7 +8,7 @@
 //     back to the last successful response when the
 //     upstream is unreachable.
 //  3. Installed extensions     — proxied call to the OpenEverest API server,
-//     forwarding the caller's X-Everest-User JWT.
+//     forwarding the delegated user token core's plugin proxy sends.
 //  4. Summary                  — server-side join of catalog + installed,
 //     annotating each catalog entry with its
 //     install status. Single round-trip for the UI.
@@ -38,6 +38,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/openeverest/openeverest/api/v2/contract"
 )
 
 //go:embed dist/main.js
@@ -92,7 +94,7 @@ func listenPort() string {
 // clusterName is the cluster identifier used in the host API path
 // /v1/clusters/{cluster}/providers when listing installed providers.
 func clusterName() string {
-	if v := os.Getenv("EVEREST_CLUSTER_NAME"); v != "" {
+	if v := os.Getenv(contract.ClusterNameEnv); v != "" {
 		return v
 	}
 	return defaultClusterName
@@ -412,19 +414,18 @@ func everestGET(base, path, authHeader string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-// resolveAuthHeader extracts the auth credential the host attaches to the
-// inbound plugin request. The OpenEverest gateway forwards the user's JWT as
-// a standard Authorization: Bearer <token> header; we pass it through to the
-// upstream API verbatim. Legacy X-Everest-User is supported as a fallback so
-// older host versions keep working.
+// resolveAuthHeader returns the Authorization header to call the OpenEverest
+// API with for the user behind the inbound request. Core's plugin proxy drops
+// the user's own Authorization header and sends the delegated user token it
+// mints for the request in contract.DelegatedTokenHeader, which the backend
+// presents as a bearer token. A request that reaches the backend without the
+// proxy, such as one through a port-forward, may carry an Authorization
+// header instead, which is passed on as it is.
 func resolveAuthHeader(r *http.Request) string {
-	if v := r.Header.Get("Authorization"); v != "" {
-		return v
-	}
-	if v := r.Header.Get("X-Everest-User"); v != "" {
+	if v := strings.TrimSpace(r.Header.Get(contract.DelegatedTokenHeader)); v != "" {
 		return "Bearer " + v
 	}
-	return ""
+	return r.Header.Get("Authorization")
 }
 
 func makeInstalledHandler() http.HandlerFunc {

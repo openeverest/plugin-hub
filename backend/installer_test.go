@@ -207,7 +207,7 @@ func TestResolveCaller(t *testing.T) {
 }
 
 func TestResolveCallerAsksCreatePluginScope(t *testing.T) {
-	t.Setenv("EVEREST_CLUSTER_NAME", "prod")
+	t.Setenv("OPENEVEREST_CLUSTER_NAME", "prod")
 	var got struct {
 		auth string
 		body map[string]any
@@ -326,7 +326,7 @@ func TestTargetNamespace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			setCoreEnv(t, "", "", tt.namespace, tt.podNamespace)
+			setCoreEnv(t, "", tt.namespace, tt.podNamespace)
 			got, err := targetFromEntry(entry(tt.install))
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got.Namespace)
@@ -677,7 +677,7 @@ func TestChartName(t *testing.T) {
 }
 
 func TestInstallValuesTellTheChartWhereCoreIs(t *testing.T) {
-	setCoreEnv(t, "", "", "", "everest-system")
+	setCoreEnv(t, "", "", "everest-system")
 	target := installTarget{
 		Name: "demo", Release: "demo", ChartRef: "oci://example.test/charts/demo",
 		DefaultValues: map[string]any{
@@ -701,7 +701,7 @@ func TestInstallValuesTellTheChartWhereCoreIs(t *testing.T) {
 }
 
 func TestUpgradeRefreshesWhereCoreIsAndKeepsOtherValues(t *testing.T) {
-	setCoreEnv(t, "http://core.example:8080", "", "openeverest-system", "openeverest-system")
+	setCoreEnv(t, "http://core.example:8080", "openeverest-system", "openeverest-system")
 	cfg := memoryConfig(t)
 	installed := revision(1, release.StatusDeployed)
 	installed.Config = map[string]any{
@@ -727,7 +727,7 @@ func TestUpgradeRefreshesWhereCoreIsAndKeepsOtherValues(t *testing.T) {
 }
 
 func TestWithCoreValuesLeavesPluginHubAlone(t *testing.T) {
-	setCoreEnv(t, "", "", "", "openeverest-system")
+	setCoreEnv(t, "", "", "openeverest-system")
 	self, err := targetFromEntry(hubEntry())
 	require.NoError(t, err)
 	vals := map[string]any{"image": map[string]any{"tag": "0.4.0"}}
@@ -736,7 +736,7 @@ func TestWithCoreValuesLeavesPluginHubAlone(t *testing.T) {
 }
 
 func TestInstallerStatusSaysWhereCoreIs(t *testing.T) {
-	setCoreEnv(t, "", "", "", "everest-system")
+	setCoreEnv(t, "", "", "everest-system")
 	rec := httptest.NewRecorder()
 	makeInstallerStatusHandler(&installer{}, nil)(rec, httptest.NewRequest(http.MethodGet, "/api/installer", nil))
 

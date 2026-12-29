@@ -1,3 +1,7 @@
+{{- /* 0.4 read everestAPIURL as a deprecated name of openeverest.url; 0.5 doesn't. */}}
+{{- if .Values.everestAPIURL }}
+{{- fail "everestAPIURL was renamed to openeverest.url: set that instead, or leave both unset when OpenEverest's Service has its default name and port" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -64,12 +68,6 @@ spec:
             - name: OPENEVEREST_NAMESPACE
               value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.everestAPIURL }}
-            # Deprecated: renamed to openeverest.url. Read only when that is
-            # empty; dropped in plugin-hub 0.5.
-            - name: EVEREST_API_URL
-              value: {{ . | quote }}
-            {{- end }}
             # Core's namespace when openeverest.namespace is empty, and where
             # the default openeverest.url points.
             - name: POD_NAMESPACE
@@ -85,7 +83,7 @@ spec:
               value: {{ .Values.cacheTTLSeconds | quote }}
             {{- end }}
             {{- if .Values.clusterName }}
-            - name: EVEREST_CLUSTER_NAME
+            - name: OPENEVEREST_CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}
             {{- end }}
             {{- if .Values.installer.enabled }}
