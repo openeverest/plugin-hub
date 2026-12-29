@@ -40,12 +40,25 @@ plugin:
       label: Plugin Hub
       icon: "/icon.png"
 
-# Optional override for the Everest API URL. When left empty the backend
-# targets the stable in-cluster DNS name
-# (http://everest.everest-system.svc.cluster.local:8080), which always
-# resolves to the live ClusterIP. Only set this for local dev or when everest
-# runs under a non-standard name/namespace.
-everestAPIURL: ""
+# Where OpenEverest core is (the extension contract's openeverest.* values).
+# Bundled in the core chart, plugin-hub runs in core's namespace and the
+# defaults find core's default Service. Set openeverest.url when core's Service
+# has another name or port, or when plugin-hub runs elsewhere.
+#
+# With TLS on core's server, plugin-hub trusts only the system's certificate
+# authorities, and no public authority issues certificates for *.svc names:
+# set openeverest.url to a URL with a publicly trusted certificate, such as
+# the Ingress hostname, or disable plugin-hub.
+#
+# Other keys may be added under openeverest later; the chart accepts them.
+openeverest:
+  # Base URL of core's API server, scheme included. Empty:
+  # http://openeverest-server.<namespace>.svc:8080, in core's namespace.
+  # Replaces everestAPIURL, which 0.4 still reads (with a warning) when this
+  # is empty and 0.5 drops.
+  url: ""
+  # Namespace core runs in. Empty: this release's namespace.
+  namespace: ""
 
 # Override the catalog index URL. Defaults to the official OpenEverest hub.
 hubIndexURL: ""

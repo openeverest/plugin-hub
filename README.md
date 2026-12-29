@@ -26,8 +26,10 @@ Built from the [`openeverest/generic-plugin-template`](https://github.com/openev
 
 ```bash
 helm install plugin-hub oci://ghcr.io/openeverest/charts/plugin-hub \
-  -n everest-system
+  -n openeverest-system
 ```
+
+Install it into the namespace OpenEverest runs in (`openeverest-system` by default; `everest-system` for installs migrated from v1), or [tell it where OpenEverest is](#finding-openeverest). The OpenEverest chart bundles plugin-hub, so most clusters already run it.
 
 Open the OpenEverest UI — **Plugin Hub** appears in the sidebar.
 
@@ -41,7 +43,7 @@ Open the OpenEverest UI — **Plugin Hub** appears in the sidebar.
 
 ```bash
 kubectl get plugins
-kubectl get pods -n everest-system -l app.kubernetes.io/name=plugin-hub
+kubectl get pods -n openeverest-system -l app.kubernetes.io/name=plugin-hub
 ```
 
 ## Configuration
@@ -56,7 +58,9 @@ Edit `charts/plugin-hub/values.yaml` (or pass `--set` flags):
 | `service.port` | Service port | `8080` |
 | `plugin.displayName` | Display name in the UI | `Plugin Hub` |
 | `plugin.enabled` | Enable/disable the plugin | `true` |
-| `everestAPIURL` | OpenEverest API server URL (defaults to in-cluster DNS `everest.everest-system.svc.cluster.local:8080` when empty) | `""` |
+| `openeverest.url` | Base URL of the OpenEverest API server, scheme included — see [Finding OpenEverest](#finding-openeverest) | `http://openeverest-server.<namespace>.svc:8080` when empty |
+| `openeverest.namespace` | Namespace OpenEverest runs in | the release's namespace when empty |
+| `everestAPIURL` | Deprecated: renamed to `openeverest.url`. Read when `openeverest.url` is empty, with a warning in the log; removed in 0.5 | unset |
 | `hubIndexURL` | Override the catalog index URL | official hub when empty |
 | `cacheTTLSeconds` | Catalog cache TTL (seconds) | `300` when empty |
 | `installer.enabled` | One-click install/upgrade/uninstall from the UI (grants the plugin cluster-wide rights — see below). Set to `false` to opt out | `true` |
@@ -65,6 +69,17 @@ Edit `charts/plugin-hub/values.yaml` (or pass `--set` flags):
 | `openshift.requiredSCC` | SCC pinned via the `openshift.io/required-scc` pod annotation (OpenShift ≥ 4.14; ignored elsewhere). `""` drops it | `restricted-v2` |
 
 The pod meets the `restricted` Pod Security Standard and OpenShift's `restricted-v2` SCC with no cluster detection: the image runs as `USER 65532:65532` and the chart sets no fixed UID/GID, so OpenShift can assign one from the namespace range.
+
+### Finding OpenEverest
+
+OpenEverest publishes nothing for extensions to discover: plugin-hub is told where it is, through the two values of the OpenEverest extension contract, like any other extension.
+
+- `openeverest.url` (env `OPENEVEREST_URL`): the base URL of the API server, which the backend calls to list what is installed and to check who is an admin. Empty means `http://openeverest-server.<namespace>.svc:8080`, the core chart's default Service and port, in OpenEverest's namespace.
+- `openeverest.namespace` (env `OPENEVEREST_NAMESPACE`): the namespace OpenEverest runs in. Empty means the release's own namespace.
+
+Bundled in the OpenEverest chart, plugin-hub runs in OpenEverest's namespace, so the defaults work unless `server.service.name`, `server.service.port` or `server.tls.enabled` changed. Then set `plugin-hub.openeverest.url` in the OpenEverest chart's values. The backend reaches OpenEverest by the Service's DNS name, never by the `*_SERVICE_HOST` variables Kubernetes injects, which go stale when the Service is recreated; the chart turns them off (`enableServiceLinks: false`).
+
+**OpenEverest with TLS on its server.** plugin-hub trusts only the system's certificate authorities, and no public authority issues certificates for `*.svc` names, so it cannot call `https://<service>.<namespace>.svc`. With `server.tls.enabled`, set `openeverest.url` to a URL with a publicly trusted certificate, such as the Ingress hostname, or disable plugin-hub (`plugins.hub.enabled=false` in the core chart). Support for a private CA may come later. When the backend cannot reach OpenEverest, or does not trust its certificate, its error names `openeverest.url`.
 
 ## One-click install, upgrade & uninstall
 
@@ -77,7 +92,7 @@ Disabling the installer removes its ClusterRoleBinding and makes the hub browse-
 ```bash
 # Standalone plugin-hub release
 helm upgrade plugin-hub oci://ghcr.io/openeverest/charts/plugin-hub \
-  -n everest-system --reuse-values --set installer.enabled=false
+  -n openeverest-system --reuse-values --set installer.enabled=false
 
 # plugin-hub bundled with the OpenEverest chart
 helm upgrade everest-core openeverest/openeverest \
@@ -149,8 +164,10 @@ npm run typecheck           # tsc --noEmit
 npm run build               # produces dist/main.js for the backend to embed
 cp src/icon.png backend/dist/icon.png
 cp dist/main.js backend/dist/main.js
-cd backend && go run .      # serves on :8080
+cd backend && OPENEVEREST_URL=http://localhost:8081 go run .   # serves on :8080
 ```
+
+Outside a pod the backend has no namespace to build OpenEverest's default URL from: set `OPENEVEREST_URL` to where your OpenEverest API is (for example a `kubectl port-forward` to `svc/openeverest-server`).
 
 Then:
 

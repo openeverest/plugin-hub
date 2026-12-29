@@ -26,6 +26,9 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # Core is found by its Service's DNS name; the variables Kubernetes
+      # injects for every Service in the namespace are a stale snapshot.
+      enableServiceLinks: false
       {{- if .Values.installer.enabled }}
       serviceAccountName: {{ include "plugin-hub.fullname" . }}-installer
       {{- end }}
@@ -49,10 +52,27 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.service.port | quote }}
-            {{- if .Values.everestAPIURL }}
-            - name: EVEREST_API_URL
-              value: {{ .Values.everestAPIURL | quote }}
+            {{- /* dig: values reused from releases predating this key lack it. */}}
+            {{- with dig "openeverest" "url" "" .Values.AsMap }}
+            - name: OPENEVEREST_URL
+              value: {{ . | quote }}
             {{- end }}
+            {{- with dig "openeverest" "namespace" "" .Values.AsMap }}
+            - name: OPENEVEREST_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.everestAPIURL }}
+            # Deprecated: renamed to openeverest.url. Read only when that is
+            # empty; dropped in plugin-hub 0.5.
+            - name: EVEREST_API_URL
+              value: {{ . | quote }}
+            {{- end }}
+            # Core's namespace when openeverest.namespace is empty, and where
+            # the default openeverest.url points.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- if .Values.hubIndexURL }}
             - name: HUB_INDEX_URL
               value: {{ .Values.hubIndexURL | quote }}
@@ -86,10 +106,6 @@ spec:
             - name: PLUGIN_HUB_CORE_CHART_REPO
               value: {{ . | quote }}
             {{- end }}
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
             {{- end }}
           livenessProbe:
             httpGet:

@@ -193,13 +193,13 @@ jobs:
           \`\`\`bash
           helm install plugin-hub oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts/plugin-hub \\
             --version ${VERSION} \\
-            -n everest-system
+            -n openeverest-system
           \`\`\`
 
           Or from the release tarball:
 
           \`\`\`bash
-          helm install plugin-hub plugin-hub-${VERSION}.tgz -n everest-system
+          helm install plugin-hub plugin-hub-${VERSION}.tgz -n openeverest-system
           \`\`\`
           EOF
 

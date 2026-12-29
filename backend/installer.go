@@ -240,7 +240,11 @@ func reviewCreatePlugin(authHeader, cluster string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	req, err := http.NewRequest(http.MethodPost, everestAPIURL()+"/v1/self-access-reviews", bytes.NewReader(body))
+	base := openeverestURL()
+	if base == "" {
+		return false, errNoCoreURL
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/v1/self-access-reviews", bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}
@@ -249,7 +253,7 @@ func reviewCreatePlugin(authHeader, cluster string) (bool, error) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := (&http.Client{Timeout: everestCallTimeout}).Do(req)
 	if err != nil {
-		return false, err
+		return false, coreRequestError(base, err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -304,7 +308,11 @@ func evaluateInstallReview(answer selfAccessReviewAnswer) (bool, error) {
 // legacyPermissions is the admin check for cores that don't answer the
 // createPlugin review: it reads the caller's policy from GET /v1/permissions.
 func legacyPermissions(authHeader string) (callerIdentity, error) {
-	req, err := http.NewRequest(http.MethodGet, everestAPIURL()+"/v1/permissions", nil)
+	base := openeverestURL()
+	if base == "" {
+		return callerIdentity{}, errNoCoreURL
+	}
+	req, err := http.NewRequest(http.MethodGet, base+"/v1/permissions", nil)
 	if err != nil {
 		return callerIdentity{}, err
 	}
@@ -312,7 +320,7 @@ func legacyPermissions(authHeader string) (callerIdentity, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := (&http.Client{Timeout: everestCallTimeout}).Do(req)
 	if err != nil {
-		return callerIdentity{}, err
+		return callerIdentity{}, coreRequestError(base, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {

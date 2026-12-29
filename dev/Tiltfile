@@ -46,15 +46,17 @@ openeverest_helm_repo = os.getenv(
     'OPENEVEREST_HELM_REPO', 'https://openeverest.github.io/helm-charts/')
 
 # Namespaces.
-everest_namespace = os.getenv('EVEREST_NAMESPACE', 'everest-system')
-plugin_namespace = os.getenv('PLUGIN_NAMESPACE', 'everest-system')
+everest_namespace = os.getenv('EVEREST_NAMESPACE', 'openeverest-system')
+plugin_namespace = os.getenv('PLUGIN_NAMESPACE', 'openeverest-system')
 
 # Command that builds the ESM frontend bundle into dist/main.js.
 hub_build_cmd = os.getenv('HUB_BUILD_CMD', 'npm run build')
 
-# Optional override for the Everest API URL the backend calls. Empty uses the
-# chart default (http://everest.everest-system.svc.cluster.local:8080).
-everest_api_url = os.getenv('EVEREST_API_URL', '')
+# Optional override for the OpenEverest URL the backend calls (chart value
+# openeverest.url). Empty uses the chart default,
+# http://openeverest-server.<core namespace>.svc:8080. EVEREST_API_URL is the
+# old name of this setting.
+openeverest_url = os.getenv('OPENEVEREST_URL', os.getenv('EVEREST_API_URL', ''))
 
 # One-click install/upgrade/uninstall from the UI (binds the plugin to
 # cluster-admin). On by default; set INSTALLER_ENABLED=false to opt out.
@@ -177,8 +179,11 @@ plugin_flags = [
     '--create-namespace',
     '--set', 'image.pullPolicy=IfNotPresent',
 ]
-if everest_api_url:
-    plugin_flags = plugin_flags + ['--set', 'everestAPIURL={0}'.format(everest_api_url)]
+if openeverest_url:
+    plugin_flags = plugin_flags + ['--set', 'openeverest.url={0}'.format(openeverest_url)]
+# Core runs in the plugin's namespace unless told otherwise.
+if everest_namespace != plugin_namespace:
+    plugin_flags = plugin_flags + ['--set', 'openeverest.namespace={0}'.format(everest_namespace)]
 plugin_flags = plugin_flags + ['--set', 'installer.enabled={0}'.format(str(installer_enabled).lower())]
 
 plugin_resource_deps = ['plugin-hub-frontend']
