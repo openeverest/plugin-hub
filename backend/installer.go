@@ -1059,12 +1059,25 @@ type installerStatus struct {
 	Self string `json:"self,omitempty"`
 	// SelfUpdate says how plugin-hub itself can be updated.
 	SelfUpdate *selfUpdateStatus `json:"selfUpdate,omitempty"`
-	Error      string            `json:"error,omitempty"`
+	// OpenEverest is where the hub finds core, which it passes to the charts
+	// it installs. The UI puts it in the Helm commands it shows, for everyone.
+	OpenEverest coreLocation `json:"openeverest"`
+	Error       string       `json:"error,omitempty"`
+}
+
+// coreLocation is where core is, as the extension contract's openeverest.*
+// values name it. Empty fields are unknown.
+type coreLocation struct {
+	URL       string `json:"url,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
 func makeInstallerStatusHandler(inst *installer, cache *catalogCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		status := installerStatus{Enabled: inst.enabled}
+		status := installerStatus{
+			Enabled:     inst.enabled,
+			OpenEverest: coreLocation{URL: openeverestURL(), Namespace: coreNamespace()},
+		}
 		if !inst.enabled {
 			writeJSON(w, http.StatusOK, status)
 			return

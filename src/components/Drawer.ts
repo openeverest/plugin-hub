@@ -441,8 +441,8 @@ export function Drawer(props: {
             CodeBlock,
             {
               command: entry.installed
-                ? helmUpgradeCommand(entry, target ?? head)
-                : helmInstallCommand(entry, target ?? head),
+                ? helmUpgradeCommand(entry, target ?? head, installer?.openeverest)
+                : helmInstallCommand(entry, target ?? head, installer?.openeverest),
               mt: 1,
             },
           ),
@@ -475,8 +475,8 @@ export function Drawer(props: {
           retry: failedInstall,
           helmCommand:
             actionMode === 'upgrade'
-              ? helmUpgradeCommand(entry, target ?? head)
-              : helmInstallCommand(entry, target ?? head),
+              ? helmUpgradeCommand(entry, target ?? head, installer?.openeverest)
+              : helmInstallCommand(entry, target ?? head, installer?.openeverest),
           canInstallNow: canManage,
           onDone: (release: ReleaseInfo) => onInstallerDone(entry, actionMode, release),
         })

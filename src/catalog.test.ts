@@ -6,6 +6,7 @@ import {
   helmInstallCommand,
   helmUpgradeCommand,
   incompatibleHead,
+  installNamespace,
   isAcknowledged,
   matchesFilter,
   noReleaseLabel,
@@ -142,6 +143,32 @@ describe('compatibility helpers', () => {
     ).toContain(' \\\n  --set openeverest.enabled=true \\\n  --set image.tag=1');
     expect(helmInstallCommand(checked)).toContain('--version 0.8.0');
     expect(helmUpgradeCommand(checked, '0.7.0')).toContain('--version 0.7.0');
+  });
+
+  it('installs into the namespace OpenEverest runs in and tells the chart where it is', () => {
+    const core = { url: 'http://openeverest-server.everest-system.svc:8080', namespace: 'everest-system' };
+    const entry = { ...checked, install: { helm: { defaultValues: { 'image.tag': '1' } } } };
+    expect(helmInstallCommand(entry, '0.7.0', core)).toBe(
+      [
+        `helm install ${checked.name} oci://ghcr.io/openeverest/charts/provider-percona-server-mongodb`,
+        '  --version 0.7.0',
+        '  -n everest-system',
+        '  --set image.tag=1',
+        '  --set openeverest.url=http://openeverest-server.everest-system.svc:8080',
+        '  --set openeverest.namespace=everest-system',
+      ].join(' \\\n')
+    );
+    expect(helmUpgradeCommand(entry, '0.7.0', core)).toContain('-n everest-system');
+    expect(helmUpgradeCommand(entry, '0.7.0', core)).not.toContain('--set');
+  });
+
+  it("honours the catalog's namespace and says when core's is unknown", () => {
+    const named = { ...checked, install: { helm: { namespace: 'monitoring' } } };
+    expect(helmInstallCommand(named, '0.7.0', { namespace: 'everest-system' })).toContain('-n monitoring');
+    expect(installNamespace(checked, { namespace: 'everest-system' })).toBe('everest-system');
+    expect(installNamespace(checked)).toBe('<openeverest-namespace>');
+    expect(helmInstallCommand(checked, '0.7.0')).toContain('-n <openeverest-namespace>');
+    expect(helmInstallCommand(checked, '0.7.0')).not.toContain('--set openeverest');
   });
 });
 

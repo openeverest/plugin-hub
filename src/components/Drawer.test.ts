@@ -88,6 +88,18 @@ describe('Drawer for integrations', () => {
     ).toBeTruthy();
   });
 
+  it('puts where OpenEverest is in the helm install command', () => {
+    renderDrawer(pmmIntegration, {
+      enabled: false,
+      canInstall: false,
+      openeverest: { url: 'http://openeverest-server.everest-system.svc:8080', namespace: 'everest-system' },
+    });
+    const command = screen.getByText(/helm install monitoring-pmm/).textContent ?? '';
+    expect(command).toContain('-n everest-system');
+    expect(command).toContain('--set openeverest.url=http://openeverest-server.everest-system.svc:8080');
+    expect(command).toContain('--set openeverest.namespace=everest-system');
+  });
+
   it('omits the integration section for providers', () => {
     renderDrawer(providerEntry);
     expect(screen.getByText('Percona Server for MongoDB')).toBeTruthy();

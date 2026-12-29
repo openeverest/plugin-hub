@@ -29,7 +29,7 @@ export const pmmIntegration: CatalogEntry = {
     },
   },
   install: {
-    helm: { releaseName: 'monitoring-pmm', namespace: 'everest-system' },
+    helm: { releaseName: 'monitoring-pmm' },
     prerequisites: [
       {
         name: 'PMM 3 server',
@@ -139,7 +139,7 @@ export const mongodbEntry: CatalogEntry = {
       },
     },
   },
-  install: { helm: { releaseName: 'percona-server-mongodb', namespace: 'everest-system' } },
+  install: { helm: { releaseName: 'percona-server-mongodb' } },
   integration: null,
 };
 
