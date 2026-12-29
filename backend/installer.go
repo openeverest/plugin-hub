@@ -145,6 +145,10 @@ func newInstaller() *installer {
 }
 
 func (i *installer) actionConfig(namespace string) (*action.Configuration, error) {
+	if namespace == "" {
+		return nil, errors.New("the namespace OpenEverest runs in is unknown: set openeverest.namespace (" +
+			openeverestNamespaceEnv + "), or " + podNamespaceEnv)
+	}
 	flags := genericclioptions.NewConfigFlags(false)
 	flags.Namespace = &namespace
 	cfg := new(action.Configuration)
@@ -490,7 +494,8 @@ func targetFromEntry(ext extensionSummary) (installTarget, error) {
 		target.Release = ext.Name
 	}
 	if target.Namespace == "" {
-		target.Namespace = "everest-system"
+		// Extensions go where core runs unless the catalog names a namespace.
+		target.Namespace = coreNamespace()
 	}
 	if ext.Type == "provider" {
 		target.ProviderName = ext.Name
@@ -684,9 +689,7 @@ func (i *installer) install(ctx context.Context, t installTarget, req actionRequ
 	if err != nil {
 		return releaseInfo{}, err
 	}
-	// Only on install: an upgrade reuses the release's values, which an admin
-	// may have changed since.
-	rel, err := inst.RunWithContext(ctx, ch, chartutil.CoalesceTables(vals, t.DefaultValues))
+	rel, err := inst.RunWithContext(ctx, ch, i.installValues(t, vals))
 	if err != nil {
 		return releaseInfo{}, err
 	}
@@ -816,11 +819,59 @@ func (i *installer) upgradeLocked(ctx context.Context, t installTarget, req acti
 	if err != nil {
 		return releaseInfo{}, err
 	}
-	rel, err := up.RunWithContext(ctx, t.Release, ch, vals)
+	rel, err := up.RunWithContext(ctx, t.Release, ch, i.withCoreValues(t, vals))
 	if err != nil {
 		return releaseInfo{}, err
 	}
 	return toReleaseInfo(rel), nil
+}
+
+// installValues are the values a first install of t runs with: vals, where
+// core is, and the catalog's defaults. The catalog's defaults apply only on
+// install: an upgrade reuses the release's values, which an admin may have
+// changed since.
+func (i *installer) installValues(t installTarget, vals map[string]any) map[string]any {
+	return chartutil.CoalesceTables(i.withCoreValues(t, vals), t.DefaultValues)
+}
+
+// withCoreValues adds where core is, openeverest.url and
+// openeverest.namespace (the extension contract), to the values vals passes to
+// Helm, so the extension finds core without a default of its own. They win
+// over the catalog's defaults, which cannot know the cluster, and, on
+// upgrade, over the release's stored values: the hub owns these two keys on
+// the releases it manages, and refreshes them on every upgrade in case core
+// moved. Every other stored value is kept. plugin-hub's own release gets
+// nothing: it is configured where it is deployed.
+func (i *installer) withCoreValues(t installTarget, vals map[string]any) map[string]any {
+	if i.isSelf(t) {
+		return vals
+	}
+	core := map[string]any{}
+	if url := openeverestURL(); url != "" {
+		core["url"] = url
+	}
+	if ns := coreNamespace(); ns != "" {
+		core["namespace"] = ns
+	}
+	if len(core) == 0 {
+		return vals
+	}
+	out := map[string]any{}
+	for k, v := range vals {
+		out[k] = v
+	}
+	if existing, ok := out["openeverest"].(map[string]any); ok {
+		merged := map[string]any{}
+		for k, v := range existing {
+			merged[k] = v
+		}
+		for k, v := range core {
+			merged[k] = v
+		}
+		core = merged
+	}
+	out["openeverest"] = core
+	return out
 }
 
 // uninstallConfirmPhrase must be sent to uninstall a provider that still has

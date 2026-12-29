@@ -277,7 +277,7 @@ func TestResolveTarget(t *testing.T) {
 					"ref": "oci://ghcr.io/openeverest/charts/plugin-metrics", "version": "0.2.2",
 				}},
 			}},
-			Install: map[string]any{"helm": map[string]any{"releaseName": "metrics", "namespace": "everest-system"}},
+			Install: map[string]any{"helm": map[string]any{"releaseName": "metrics", "namespace": "monitoring"}},
 		},
 		{Name: "mssql", Type: "provider", Access: "gated"},
 	}}
@@ -290,7 +290,7 @@ func TestResolveTarget(t *testing.T) {
 		Type: "plugin", Name: "plugin-metrics",
 		ChartRef: "oci://ghcr.io/openeverest/charts/plugin-metrics", Version: "0.2.2",
 		Releases: []catalogRelease{{Version: "0.2.2"}},
-		Release:  "metrics", Namespace: "everest-system",
+		Release:  "metrics", Namespace: "monitoring",
 		RootObjectNames: []string{"plugin-metrics"},
 	}
 	assert.Equal(t, want, got)
@@ -301,6 +301,43 @@ func TestResolveTarget(t *testing.T) {
 	if _, err := resolveTarget(index, "provider", "mssql"); err == nil {
 		t.Fatal("gated entry must not resolve")
 	}
+}
+
+func TestTargetNamespace(t *testing.T) {
+	entry := func(install map[string]any) extensionSummary {
+		ext := chartEntry("demo", "provider", map[string]any{"ref": "oci://example/demo", "version": "1.0.0"})
+		ext.Install = install
+		return ext
+	}
+	tests := []struct {
+		name                    string
+		install                 map[string]any
+		namespace, podNamespace string
+		want                    string
+	}{
+		{
+			name:    "the catalog's namespace is honoured",
+			install: map[string]any{"helm": map[string]any{"namespace": "monitoring"}}, podNamespace: "openopeneverest-system",
+			want: "monitoring",
+		},
+		{name: "core's namespace", namespace: "openeverest-system", podNamespace: "tools", want: "openeverest-system"},
+		{name: "plugin-hub's namespace, which is core's", podNamespace: "openopeneverest-system", want: "openopeneverest-system"},
+		{name: "unknown", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setCoreEnv(t, "", "", tt.namespace, tt.podNamespace)
+			got, err := targetFromEntry(entry(tt.install))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Namespace)
+		})
+	}
+}
+
+func TestActionConfigNeedsANamespace(t *testing.T) {
+	_, err := (&installer{}).actionConfig("")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "openeverest.namespace")
 }
 
 func TestTargetProviderName(t *testing.T) {
@@ -359,7 +396,7 @@ func TestResolveTargetReadsCatalogReleases(t *testing.T) {
 
 func revision(version int, status release.Status) *release.Release {
 	return &release.Release{
-		Name: "demo", Namespace: "everest-system", Version: version,
+		Name: "demo", Namespace: "openeverest-system", Version: version,
 		Info:  &release.Info{Status: status},
 		Chart: demoChart("0.6.0"),
 	}
@@ -434,7 +471,7 @@ func TestResolveTargetReadsDefaultValues(t *testing.T) {
 func TestFailedFirstInstallCanBeRetried(t *testing.T) {
 	cfg := memoryConfig(t)
 	target := installTarget{
-		Name: "demo", Release: "demo", Namespace: "everest-system",
+		Name: "demo", Release: "demo", Namespace: "openeverest-system",
 		ChartRef: "oci://example.test/charts/demo",
 	}
 
@@ -468,7 +505,7 @@ func TestFailedFirstInstallDoesNotReplaceUnrelatedChart(t *testing.T) {
 	require.NoError(t, cfg.Releases.Create(rel))
 
 	replace, err := replaceableRelease(cfg, installTarget{
-		Name: "demo", Release: "demo", Namespace: "everest-system",
+		Name: "demo", Release: "demo", Namespace: "openeverest-system",
 		ChartRef: "oci://example.test/charts/demo",
 	})
 	assert.False(t, replace)
@@ -541,7 +578,7 @@ func hubEntry() extensionSummary {
 	ext := chartEntry("plugin-hub", "plugin", map[string]any{
 		"ref": "oci://ghcr.io/openeverest/charts/plugin-hub", "version": "0.1.3",
 	})
-	ext.Install = map[string]any{"helm": map[string]any{"releaseName": "plugin-hub", "namespace": "everest-system"}}
+	ext.Install = map[string]any{"helm": map[string]any{"releaseName": "plugin-hub", "namespace": "openeverest-system"}}
 	return ext
 }
 
@@ -556,14 +593,14 @@ func deployedRelease(name, namespace, chartName, version string) *release.Releas
 // As a subchart of the core chart, plugin-hub runs in the core release, so the
 // catalog's release name does not match; it must still recognise itself.
 func TestInstallerRecognisesItselfAsSubchart(t *testing.T) {
-	inst := &installer{selfRelease: "everest", selfNamespace: "everest-system",
+	inst := &installer{selfRelease: "everest", selfNamespace: "openeverest-system",
 		selfChartVersion: "0.1.2", selfAppVersion: "0.1.0"}
 	index := extensionIndex{Extensions: append(testIndex().Extensions, hubEntry())}
-	rels := []*release.Release{deployedRelease("everest", "everest-system", "everest", "2.0.0")}
+	rels := []*release.Release{deployedRelease("everest", "openeverest-system", "everest", "2.0.0")}
 
 	assert.Equal(t, "plugin:plugin-hub", inst.selfKey(index))
 	assert.Equal(t, map[string]releaseInfo{"plugin:plugin-hub": {
-		Release: "everest", Namespace: "everest-system", Status: "deployed",
+		Release: "everest", Namespace: "openeverest-system", Status: "deployed",
 		ChartVersion: "0.1.2", AppVersion: "0.1.0",
 	}}, inst.matchReleases(memoryConfig(t), rels, index))
 
@@ -580,7 +617,7 @@ func TestInstallerRecognisesItselfStandalone(t *testing.T) {
 	rels := []*release.Release{
 		deployedRelease("hub", "tools", "plugin-hub", "0.1.1"),
 		// Not this pod's release, even though it matches the catalog.
-		deployedRelease("plugin-hub", "everest-system", "plugin-hub", "0.0.9"),
+		deployedRelease("plugin-hub", "openeverest-system", "plugin-hub", "0.0.9"),
 	}
 
 	assert.Equal(t, map[string]releaseInfo{"plugin:plugin-hub": {
@@ -595,7 +632,8 @@ func TestInstallerMarksUnrelatedReleaseAsOwnershipConflict(t *testing.T) {
 			"ref": "oci://example.test/charts/demo", "version": "1.0.0",
 		}),
 	}}
-	rel := deployedRelease("demo", "everest-system", "unrelated", "1.0.0")
+	t.Setenv(podNamespaceEnv, "openeverest-system")
+	rel := deployedRelease("demo", "openeverest-system", "unrelated", "1.0.0")
 
 	releases := (&installer{}).matchReleases(memoryConfig(t), []*release.Release{rel}, index)
 	require.Contains(t, releases, "provider:demo")
@@ -610,7 +648,7 @@ func TestInstallerRefusesToModifyItselfAsSubchart(t *testing.T) {
 		_, _ = w.Write(index)
 	}))
 	defer hub.Close()
-	inst := &installer{enabled: true, selfRelease: "everest", selfNamespace: "everest-system"}
+	inst := &installer{enabled: true, selfRelease: "everest", selfNamespace: "openeverest-system"}
 	op := func(context.Context, installTarget, actionRequest) (releaseInfo, error) {
 		t.Fatal("plugin-hub must not run Helm on itself")
 		return releaseInfo{}, nil
@@ -636,4 +674,63 @@ func TestChartName(t *testing.T) {
 	} {
 		assert.Equal(t, want, chartName(ref), ref)
 	}
+}
+
+func TestInstallValuesTellTheChartWhereCoreIs(t *testing.T) {
+	setCoreEnv(t, "", "", "", "everest-system")
+	target := installTarget{
+		Name: "demo", Release: "demo", ChartRef: "oci://example.test/charts/demo",
+		DefaultValues: map[string]any{
+			"openeverest": map[string]any{"url": "http://catalog.example", "monitoring": true},
+			"image":       map[string]any{"tag": "1.0"},
+		},
+	}
+
+	got := (&installer{}).installValues(target, acknowledgeValues("2.1.0"))
+
+	assert.Equal(t, map[string]any{
+		// Injected values win over the catalog's, which cannot know the cluster.
+		"openeverest": map[string]any{
+			"url":        "http://openeverest-server.everest-system.svc:8080",
+			"namespace":  "everest-system",
+			"monitoring": true,
+		},
+		"image":         map[string]any{"tag": "1.0"},
+		"compatibility": map[string]any{"acknowledge": map[string]any{"coreVersion": "2.1.0"}},
+	}, got)
+}
+
+func TestUpgradeRefreshesWhereCoreIsAndKeepsOtherValues(t *testing.T) {
+	setCoreEnv(t, "http://core.example:8080", "", "openeverest-system", "openeverest-system")
+	cfg := memoryConfig(t)
+	installed := revision(1, release.StatusDeployed)
+	installed.Config = map[string]any{
+		"openeverest": map[string]any{"url": "http://stale:8080", "namespace": "everest-system", "monitoring": true},
+		"replicas":    3,
+	}
+	require.NoError(t, cfg.Releases.Create(installed))
+	target := installTarget{Name: "demo", Release: "demo", Namespace: "openeverest-system",
+		ChartRef: "oci://example.test/charts/demo"}
+
+	// The upgrade upgradeLocked runs.
+	up := action.NewUpgrade(cfg)
+	up.Namespace = target.Namespace
+	up.ResetThenReuseValues = true
+	rel, err := up.RunWithContext(context.Background(), target.Release, demoChart("0.7.0"),
+		(&installer{}).withCoreValues(target, nil))
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]any{
+		"openeverest": map[string]any{"url": "http://core.example:8080", "namespace": "openeverest-system", "monitoring": true},
+		"replicas":    3,
+	}, rel.Config)
+}
+
+func TestWithCoreValuesLeavesPluginHubAlone(t *testing.T) {
+	setCoreEnv(t, "", "", "", "openeverest-system")
+	self, err := targetFromEntry(hubEntry())
+	require.NoError(t, err)
+	vals := map[string]any{"image": map[string]any{"tag": "0.4.0"}}
+
+	assert.Equal(t, vals, (&installer{}).withCoreValues(self, vals))
 }
