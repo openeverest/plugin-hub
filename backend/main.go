@@ -53,6 +53,13 @@ const (
 	everestCallTimeout   = 10 * time.Second
 	defaultListenPort    = "8080"
 	defaultClusterName   = "main"
+
+	// failedFetchTTL is how long a failed upstream fetch is remembered before
+	// the next request tries upstream again. Without it an air-gapped install
+	// waits the full upstreamFetchTimeout on every page load. A minute caps
+	// that at one stalled request per minute, and still picks the catalog up
+	// soon after the network comes back.
+	failedFetchTTL = time.Minute
 )
 
 // ---------------------------------------------------------------------------
@@ -115,22 +122,24 @@ func newCatalogCache(url string, ttl time.Duration) *catalogCache {
 }
 
 // get returns the catalog body, a flag indicating whether it was served from
-// stale cache, and any error. If the cache is fresh it returns immediately
-// without an upstream call.
+// stale cache, and any error. If the cache is fresh, or the last upstream
+// fetch failed less than failedFetchTTL ago, it returns immediately without an
+// upstream call: the last good body as stale if there is one, otherwise the
+// remembered error.
 func (c *catalogCache) get() (body []byte, stale bool, err error) {
 	c.mu.RLock()
-	if c.body != nil && time.Since(c.fetchedAt) < c.ttl {
-		body = c.body
-		c.mu.RUnlock()
-		return body, false, nil
-	}
+	body, stale, ok, err := c.cachedLocked()
 	c.mu.RUnlock()
+	if ok {
+		return body, stale, err
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Re-check after acquiring the write lock.
-	if c.body != nil && time.Since(c.fetchedAt) < c.ttl {
-		return c.body, false, nil
+	// Re-check after acquiring the write lock: requests that queued behind a
+	// fetch get its result instead of fetching again.
+	if body, stale, ok, err := c.cachedLocked(); ok {
+		return body, stale, err
 	}
 
 	fresh, fetchErr := c.fetchLocked()
@@ -148,6 +157,21 @@ func (c *catalogCache) get() (body []byte, stale bool, err error) {
 		return c.body, true, nil
 	}
 	return nil, false, fetchErr
+}
+
+// cachedLocked answers from the cache when it can; ok is false when the
+// caller has to fetch upstream. The caller holds c.mu.
+func (c *catalogCache) cachedLocked() (body []byte, stale, ok bool, err error) {
+	if c.body != nil && time.Since(c.fetchedAt) < c.ttl {
+		return c.body, false, true, nil
+	}
+	if c.lastErr != nil && time.Since(c.lastErrAt) < failedFetchTTL {
+		if c.body != nil {
+			return c.body, true, true, nil
+		}
+		return nil, false, true, c.lastErr
+	}
+	return nil, false, false, nil
 }
 
 func (c *catalogCache) fetchLocked() ([]byte, error) {
@@ -435,7 +459,8 @@ func makeSummaryHandler(cache *catalogCache, icons *iconInliner) http.HandlerFun
 		installed, installedErr := fetchInstalled(openeverestURL(), clusterName(), resolveAuthHeader(r))
 		// Match on (type, name) — plugins and providers live in separate
 		// namespaces upstream, so we don't want a same-named plugin and
-		// provider to alias each other.
+		// provider to alias each other. The name is the one the host lists
+		// the extension under; see installedName.
 		installedByKey := map[string]installedExtension{}
 		for _, ie := range installed {
 			installedByKey[ie.Type+":"+ie.Name] = ie
@@ -452,7 +477,7 @@ func makeSummaryHandler(cache *catalogCache, icons *iconInliner) http.HandlerFun
 		}
 		inlined := icons.inline(index.iconURLs())
 		for _, ext := range index.Extensions {
-			ie, ok := installedByKey[ext.Type+":"+ext.Name]
+			ie, ok := installedByKey[ext.Type+":"+installedName(ext)]
 			ext.Installed = ok
 			if ok && ie.Version != "" {
 				ext.InstalledVersion = ie.Version
@@ -471,6 +496,20 @@ func makeSummaryHandler(cache *catalogCache, icons *iconInliner) http.HandlerFun
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}
+}
+
+// installedName is the name the host lists an installed catalog entry under.
+// A provider is listed under its Provider CR name, which the index gives as
+// provider.providerName and which can differ from the entry name (entry
+// "percona-postgresql" installs Provider "provider-percona-postgresql").
+// Entries without it, and plugins, are listed under the entry name.
+func installedName(ext extensionSummary) string {
+	if ext.Type == "provider" {
+		if name, ok := ext.Provider["providerName"].(string); ok && name != "" {
+			return name
+		}
+	}
+	return ext.Name
 }
 
 // ---------------------------------------------------------------------------

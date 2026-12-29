@@ -46,6 +46,15 @@ export function installedKey(type: ExtensionType, name: string): string {
   return `${type}:${name}`;
 }
 
+// installedName is the name the host lists an installed catalog entry under.
+// A provider is listed under its Provider CR name, which the index gives as
+// provider.providerName and which can differ from the entry name (entry
+// "percona-postgresql" installs Provider "provider-percona-postgresql").
+// Entries without it, and plugins, are listed under the entry name.
+export function installedName(entry: CatalogEntry): string {
+  return (entry.type === 'provider' && entry.provider?.providerName) || entry.name;
+}
+
 const INSTALLER_DISABLED: InstallerStatus = { enabled: false, canInstall: false };
 
 // fetchInstallerStatus never rejects: any failure just hides the install

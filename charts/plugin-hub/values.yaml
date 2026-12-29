@@ -38,6 +38,13 @@ plugin:
       path: /plugin-hub
       label: Plugin Hub
       icon: "/icon.png"
+    # Lets OpenEverest link to the hub's provider list, for example from the
+    # Databases page when no provider is installed, without loading this
+    # plugin's bundle. The path is relative to the plugin's page,
+    # /plugins/<plugin name>, and starts with "/".
+    - type: providerCatalog
+      path: /providers
+      label: Plugin Hub
 
 # Where OpenEverest core is (the extension contract's openeverest.* values).
 # Bundled in the core chart, plugin-hub runs in core's namespace and the
