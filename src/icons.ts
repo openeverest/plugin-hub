@@ -1,6 +1,6 @@
 // Icon resolution + a self-healing <img> that falls back to an inline
-// placeholder when an upstream icon fails to load.
-import { h, pluginBasePath } from './runtime';
+// placeholder when an icon is missing or fails to load.
+import { h } from './runtime';
 
 export const ICON_FALLBACK_DATA_URI =
   "data:image/svg+xml;utf8," +
@@ -12,24 +12,11 @@ export const ICON_FALLBACK_DATA_URI =
 // Survives React re-renders so the same broken URL is never re-requested.
 const failedIconSrcs = new Set<string>();
 
-// resolveIconSrc converts whatever the backend put into entry.icon into a
-// usable <img src>. The backend now emits *relative* paths (e.g.
-// 'api/icon/<key>') for proxied icons; we prepend the host-supplied plugin
-// base path (`/v1/clusters/{cluster}/plugins/{pluginName}`) so the URL is
-// correct regardless of the current cluster or the release name the chart
-// was installed under.
+// resolveIconSrc returns the inline `data:` icon the backend put into the entry.
+// Anything else is replaced with the placeholder: the host CSP blocks external
+// images, and an <img> cannot authenticate to the plugin's own routes.
 export function resolveIconSrc(rawIcon: string | undefined): string {
-  if (!rawIcon) return ICON_FALLBACK_DATA_URI;
-  if (
-    rawIcon.startsWith('data:') ||
-    rawIcon.startsWith('http://') ||
-    rawIcon.startsWith('https://') ||
-    rawIcon.startsWith('/')
-  ) {
-    return rawIcon;
-  }
-  if (!pluginBasePath) return ICON_FALLBACK_DATA_URI;
-  return `${pluginBasePath}/${rawIcon}`;
+  return rawIcon?.startsWith('data:image/') ? rawIcon : ICON_FALLBACK_DATA_URI;
 }
 
 export function IconImg(props: { src: string; alt?: string; style?: any }): any {
