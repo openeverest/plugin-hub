@@ -306,3 +306,25 @@ describe('Hub page compatibility', () => {
     );
   });
 });
+
+describe('Hub page install status', () => {
+  it('matches installed providers on their Provider name', async () => {
+    renderHub('providers', {}, {
+      '/api/catalog': {
+        extensions: [
+          {
+            name: 'percona-postgresql',
+            type: 'provider',
+            displayName: 'Percona PostgreSQL',
+            provider: { providerName: 'provider-percona-postgresql' },
+          },
+          { name: 'valkey', type: 'provider', displayName: 'Valkey' },
+        ],
+      },
+      '/api/installed': {
+        items: [{ name: 'provider-percona-postgresql', type: 'provider', version: '0.2.0' }],
+      },
+    });
+    expect(await screen.findByText(/2 available · 1 installed/)).toBeTruthy();
+  });
+});
