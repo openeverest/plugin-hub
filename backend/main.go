@@ -47,13 +47,12 @@ var distFS embed.FS
 var iconData []byte
 
 const (
-	defaultHubIndexURL    = "https://raw.githubusercontent.com/openeverest/hub/refs/heads/main/index/index.json"
-	defaultCacheTTL       = 5 * time.Minute
-	upstreamFetchTimeout  = 10 * time.Second
-	everestCallTimeout    = 10 * time.Second
-	defaultListenPort     = "8080"
-	defaultEverestService = "http://everest.everest-system.svc.cluster.local:8080"
-	defaultClusterName    = "main"
+	defaultHubIndexURL   = "https://raw.githubusercontent.com/openeverest/hub/refs/heads/main/index/index.json"
+	defaultCacheTTL      = 5 * time.Minute
+	upstreamFetchTimeout = 10 * time.Second
+	everestCallTimeout   = 10 * time.Second
+	defaultListenPort    = "8080"
+	defaultClusterName   = "main"
 
 	iconFetchTimeout    = 8 * time.Second
 	iconMaxBytesPerItem = 2 * 1024 * 1024  // 2 MiB
@@ -81,22 +80,6 @@ func cacheTTL() time.Duration {
 		}
 	}
 	return defaultCacheTTL
-}
-
-func everestAPIURL() string {
-	if v := os.Getenv("EVEREST_API_URL"); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	// NOTE: we deliberately do NOT consult the Kubernetes-injected
-	// EVEREST_SERVICE_HOST / EVEREST_SERVICE_PORT env vars. Those are a
-	// point-in-time snapshot of the everest Service's ClusterIP taken by
-	// kubelet when this pod started and are never refreshed. If the everest
-	// Service is deleted and recreated (e.g. during a redeploy) it gets a new
-	// ClusterIP, the snapshot goes stale, and every request dials a dead IP
-	// until this pod is restarted. The stable in-cluster DNS name always
-	// resolves to the live ClusterIP, so we rely on it (overridable via
-	// EVEREST_API_URL for non-standard deployments).
-	return defaultEverestService
 }
 
 func listenPort() string {
@@ -509,7 +492,7 @@ func makeCatalogHandler(cache *catalogCache, icons *iconProxy) http.HandlerFunc 
 // returns an empty list silently — the host may not expose both kinds yet.
 func fetchInstalled(apiBase, cluster, authHeader string) ([]installedExtension, error) {
 	if apiBase == "" {
-		return nil, errors.New("everest API URL not configured")
+		return nil, errNoCoreURL
 	}
 	var (
 		all  []installedExtension
@@ -532,7 +515,7 @@ func fetchInstalled(apiBase, cluster, authHeader string) ([]installedExtension, 
 }
 
 func fetchProviders(apiBase, cluster, authHeader string) ([]installedExtension, error) {
-	body, err := everestGET(apiBase+"/v1/clusters/"+url.PathEscape(cluster)+"/providers", authHeader)
+	body, err := everestGET(apiBase, "/v1/clusters/"+url.PathEscape(cluster)+"/providers", authHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -569,7 +552,7 @@ func fetchProviders(apiBase, cluster, authHeader string) ([]installedExtension, 
 }
 
 func fetchPlugins(apiBase, cluster, authHeader string) ([]installedExtension, error) {
-	body, err := everestGET(apiBase+"/v1/clusters/"+url.PathEscape(cluster)+"/plugins", authHeader)
+	body, err := everestGET(apiBase, "/v1/clusters/"+url.PathEscape(cluster)+"/plugins", authHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -597,12 +580,12 @@ func fetchPlugins(apiBase, cluster, authHeader string) ([]installedExtension, er
 	return out, nil
 }
 
-// everestGET performs an authenticated GET against the host API. A 404 is
-// translated to (nil, nil) so callers can treat it as "feature unavailable".
-// authHeader is forwarded verbatim into the outbound Authorization header
-// (caller is responsible for any "Bearer " prefix).
-func everestGET(url, authHeader string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+// everestGET performs an authenticated GET of path against the host API at
+// base. A 404 is translated to (nil, nil) so callers can treat it as "feature
+// unavailable". authHeader is forwarded verbatim into the outbound
+// Authorization header (caller is responsible for any "Bearer " prefix).
+func everestGET(base, path, authHeader string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, base+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -614,7 +597,7 @@ func everestGET(url, authHeader string) ([]byte, error) {
 	client := &http.Client{Timeout: everestCallTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, coreRequestError(base, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -643,7 +626,7 @@ func resolveAuthHeader(r *http.Request) string {
 
 func makeInstalledHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		items, err := fetchInstalled(everestAPIURL(), clusterName(), resolveAuthHeader(r))
+		items, err := fetchInstalled(openeverestURL(), clusterName(), resolveAuthHeader(r))
 		if err != nil && len(items) == 0 {
 			apiError(w, http.StatusBadGateway, err.Error())
 			return
@@ -670,7 +653,7 @@ func makeSummaryHandler(cache *catalogCache, icons *iconProxy) http.HandlerFunc 
 			return
 		}
 
-		installed, installedErr := fetchInstalled(everestAPIURL(), clusterName(), resolveAuthHeader(r))
+		installed, installedErr := fetchInstalled(openeverestURL(), clusterName(), resolveAuthHeader(r))
 		// Match on (type, name) — plugins and providers live in separate
 		// namespaces upstream, so we don't want a same-named plugin and
 		// provider to alias each other.
@@ -839,7 +822,7 @@ func main() {
 
 	port := listenPort()
 	log.Printf("plugin-hub backend listening on :%s (hub: %s, everest: %s, cache TTL: %s, installer: %t)",
-		port, hubIndexURL(), everestAPIURL(), cacheTTL(), inst.enabled)
+		port, hubIndexURL(), openeverestURL(), cacheTTL(), inst.enabled)
 	srv := &http.Server{Addr: ":" + port, Handler: mux}
 	go drainOnSignal(srv)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

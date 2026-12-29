@@ -91,7 +91,7 @@ func fakeCore(t *testing.T, review, permissions http.HandlerFunc) {
 	}
 	core := httptest.NewServer(mux)
 	t.Cleanup(core.Close)
-	t.Setenv("EVEREST_API_URL", core.URL)
+	t.Setenv("OPENEVEREST_URL", core.URL)
 }
 
 func reply(status int, body string) http.HandlerFunc {

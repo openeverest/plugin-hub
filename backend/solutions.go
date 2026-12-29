@@ -135,7 +135,7 @@ func makeSolutionPlanHandler(inst *installer, cache *catalogCache) http.HandlerF
 			return
 		}
 		installed, err := fetchInstalled(
-			everestAPIURL(),
+			openeverestURL(),
 			clusterName(),
 			resolveAuthHeader(r),
 		)
