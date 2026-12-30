@@ -461,10 +461,18 @@ func makeSummaryHandler(cache *catalogCache, icons *iconInliner) http.HandlerFun
 		// Match on (type, name) — plugins and providers live in separate
 		// namespaces upstream, so we don't want a same-named plugin and
 		// provider to alias each other. The name is the one the host lists
-		// the extension under; see installedName.
+		// the extension under; see installedNames.
 		installedByKey := map[string]installedExtension{}
 		for _, ie := range installed {
 			installedByKey[ie.Type+":"+ie.Name] = ie
+		}
+		lookup := func(ext extensionSummary) (installedExtension, bool) {
+			for _, name := range installedNames(ext) {
+				if ie, ok := installedByKey[ext.Type+":"+name]; ok {
+					return ie, true
+				}
+			}
+			return installedExtension{}, false
 		}
 
 		out := summaryResponse{
@@ -478,7 +486,7 @@ func makeSummaryHandler(cache *catalogCache, icons *iconInliner) http.HandlerFun
 		}
 		inlined := icons.inline(index.iconURLs())
 		for _, ext := range index.Extensions {
-			ie, ok := installedByKey[ext.Type+":"+installedName(ext)]
+			ie, ok := lookup(ext)
 			ext.Installed = ok
 			if ok && ie.Version != "" {
 				ext.InstalledVersion = ie.Version
@@ -511,6 +519,36 @@ func installedName(ext extensionSummary) string {
 		}
 	}
 	return ext.Name
+}
+
+// legacyProviderPrefix is the prefix Provider CRs carried before OpenEverest 2
+// named them after the bare engine (openeverest/openeverest#4189).
+const legacyProviderPrefix = "provider-"
+
+// providerNames returns the Provider CR names that count as the provider the
+// index calls name: name itself, then its pre-rename form provider-<name>. A
+// cluster still running a release from before the rename has the old name
+// while the index already gives the new one; without the legacy form it would
+// show the provider as not installed and offer to install it again.
+//
+// The legacy form can be dropped after GA: every provider ships the bare name
+// before GA, and pre-GA installs are reinstalled rather than upgraded, so no
+// GA cluster has a provider-<x> Provider.
+func providerNames(name string) []string {
+	if name == "" || strings.HasPrefix(name, legacyProviderPrefix) {
+		return []string{name}
+	}
+	return []string{name, legacyProviderPrefix + name}
+}
+
+// installedNames returns the names the host may list an installed catalog
+// entry under, preferred first: while an upgrade replaces a pre-rename
+// Provider both exist, and the new one is the one the release now owns.
+func installedNames(ext extensionSummary) []string {
+	if ext.Type == "provider" {
+		return providerNames(installedName(ext))
+	}
+	return []string{ext.Name}
 }
 
 // ---------------------------------------------------------------------------

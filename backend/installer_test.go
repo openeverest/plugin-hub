@@ -20,6 +20,11 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
 func TestEvaluatePermissions(t *testing.T) {
@@ -743,4 +748,30 @@ func TestInstallerStatusSaysWhereCoreIs(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.JSONEq(t, `{"enabled": false, "canInstall": false, "openeverest": {
 		"url": "http://openeverest-server.everest-system.svc:8080", "namespace": "everest-system"}}`, rec.Body.String())
+}
+
+// Instances of a provider release from before the Provider rename
+// (openeverest/openeverest#4189) still name the old Provider, and uninstalling
+// the provider must warn about them too.
+func TestInstancesUsingCountsPreRenameProviderName(t *testing.T) {
+	instance := func(namespace, name, provider string) runtime.Object {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": instanceGVR.GroupVersion().String(),
+			"kind":       "Instance",
+			"metadata":   map[string]any{"namespace": namespace, "name": name},
+			"spec":       map[string]any{"providerRef": map[string]any{"name": provider}},
+		}}
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{instanceGVR: "InstanceList"},
+		instance("a", "new", "cassandra"),
+		instance("b", "old", "provider-cassandra"),
+		instance("c", "other", "everest-cassandra"),
+		instance("d", "pg", "percona-postgresql"),
+	)
+	inst := &installer{dynamicClient: func() (dynamic.Interface, error) { return client, nil }}
+
+	got, err := inst.instancesUsing("cassandra")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a/new", "b/old"}, got)
 }

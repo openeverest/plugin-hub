@@ -40,6 +40,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -926,9 +927,12 @@ func (i *installer) uninstall(_ context.Context, t installTarget, confirm string
 var instanceGVR = oecorev1.GroupVersion.WithResource("instances")
 
 // instancesUsing lists "<namespace>/<name>" of every Instance whose
-// spec.providerRef.name matches. It uses the plugin's own ServiceAccount, so
-// the result covers namespaces the requesting admin may not see in OpenEverest.
+// spec.providerRef.name is the provider, by its name or its pre-rename name
+// (see providerNames): Instances of an old release still name the old one. It
+// uses the plugin's own ServiceAccount, so the result covers namespaces the
+// requesting admin may not see in OpenEverest.
 func (i *installer) instancesUsing(providerName string) ([]string, error) {
+	names := providerNames(providerName)
 	client, err := i.kubeClient()
 	if err != nil {
 		return nil, err
@@ -945,7 +949,7 @@ func (i *installer) instancesUsing(providerName string) ([]string, error) {
 	var out []string
 	for _, item := range list.Items {
 		ref, _, _ := unstructured.NestedString(item.Object, "spec", "providerRef", "name")
-		if ref == providerName {
+		if slices.Contains(names, ref) {
 			out = append(out, item.GetNamespace()+"/"+item.GetName())
 		}
 	}

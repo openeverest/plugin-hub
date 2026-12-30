@@ -456,3 +456,42 @@ func TestBuildSolutionPlanBlocksComponentsWithCrossNamespacePrerequisites(t *tes
 	assert.Contains(t, component.Message, "must be in the same namespace")
 	assert.Contains(t, component.Message, "catalog, warehouse")
 }
+
+func TestDiscoverRequirementCandidatesMatchesInstancesOfPreRenameProviders(t *testing.T) {
+	index := solutionTestIndex()
+	index.Extensions[0].Provider = map[string]any{
+		"providerName":     "storage",
+		"supportedEngines": []any{"postgresql"},
+	}
+	requirement := solutionRequirement{
+		Capability: "postgresql.instance", ResourceKind: "Instance",
+	}
+	instance := func(name, provider string) unstructured.Unstructured {
+		return unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"namespace": "data", "name": name},
+			"spec":     map[string]any{"providerRef": map[string]any{"name": provider}},
+			"status":   map[string]any{"phase": "Provisioned"},
+		}}
+	}
+	resources := solutionResources{instances: []unstructured.Unstructured{
+		instance("new", "storage"),
+		instance("old", "provider-storage"),
+		instance("other", "everest-storage"),
+	}}
+
+	candidates := discoverRequirementCandidates(index, requirement, resources)
+	require.Len(t, candidates, 2)
+	assert.Equal(t, "resource:Instance:data:new", candidates[0].Selection)
+	assert.Equal(t, "resource:Instance:data:old", candidates[1].Selection)
+}
+
+func TestExtensionInstalledMatchesPreRenameProviders(t *testing.T) {
+	target := installTarget{Type: "provider", Name: "percona-postgresql", ProviderName: "percona-postgresql"}
+	assert.True(t, extensionInstalled([]installedExtension{{Type: "provider", Name: "percona-postgresql"}}, target))
+	assert.True(t, extensionInstalled([]installedExtension{{Type: "provider", Name: "provider-percona-postgresql"}}, target))
+	assert.False(t, extensionInstalled([]installedExtension{{Type: "provider", Name: "everest-percona-postgresql"}}, target))
+	assert.False(t, extensionInstalled([]installedExtension{{Type: "plugin", Name: "provider-percona-postgresql"}}, target))
+
+	plugin := installTarget{Type: "plugin", Name: "audit"}
+	assert.False(t, extensionInstalled([]installedExtension{{Type: "plugin", Name: "provider-audit"}}, plugin))
+}

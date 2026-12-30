@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -458,11 +459,11 @@ func providerNamesForEngine(index extensionIndex, engine string) map[string]bool
 			if name != engine {
 				continue
 			}
-			providerName := extension.Name
-			if configured, ok := extension.Provider["providerName"].(string); ok && configured != "" {
-				providerName = configured
+			// Instances of a release from before the rename name the old
+			// Provider; see providerNames.
+			for _, providerName := range installedNames(extension) {
+				out[providerName] = true
 			}
-			out[providerName] = true
 		}
 	}
 	return out
@@ -703,12 +704,12 @@ func (plan *solutionPlanResponse) addExtensionStep(
 }
 
 func extensionInstalled(installed []installedExtension, target installTarget) bool {
-	name := target.Name
+	names := []string{target.Name}
 	if target.Type == "provider" && target.ProviderName != "" {
-		name = target.ProviderName
+		names = providerNames(target.ProviderName)
 	}
 	for _, extension := range installed {
-		if extension.Type == target.Type && extension.Name == name {
+		if extension.Type == target.Type && slices.Contains(names, extension.Name) {
 			return true
 		}
 	}

@@ -41,8 +41,8 @@ import {
   fetchCompatibility,
   fetchInstalled,
   fetchInstallerStatus,
+  findInstalled,
   installedKey,
-  installedName,
 } from './data';
 import { countEntries, matchesFilter } from './catalog';
 import {
@@ -175,7 +175,7 @@ const HubPage = (props: PluginRouteProps): any => {
         ? { ...e, compat: { ...entryCompat, coreVersion: compat?.coreVersion } }
         : e;
       if (!installedMap) return checked;
-      const installed = installedMap.get(installedKey(e.type, installedName(e)));
+      const installed = findInstalled(installedMap, e);
       const release = installer?.releases?.[key];
       const runningVersion =
         key === installer?.self ? installer?.selfUpdate?.version : undefined;

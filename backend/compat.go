@@ -252,6 +252,12 @@ func (w clusterWindow) acknowledgedByCore(names []string) bool {
 // acknowledged extensions refers to an extension by: its Provider, its
 // MonitoringClasses, or its Plugin. The index names them where they differ
 // from the entry name.
+//
+// A provider's pre-rename name (see providerNames) is not one of them: core's
+// admission matches the list against the Provider the chart creates, which
+// the index names for the release its channel points at, so counting an
+// acknowledgement of the old name would let the hub install a release that
+// core then refuses.
 func rootObjectNames(ext extensionSummary) []string {
 	switch ext.Type {
 	case "provider":
