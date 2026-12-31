@@ -25,10 +25,16 @@ spec:
   access:
     delegated:
       # Core narrows the delegated user token it forwards to the backend to
-      # these permissions. "create plugins" lets the token carry the install
-      # permission the backend asks core about before any Helm operation.
+      # these permissions, so each core call the backend makes needs one:
+      # "read providers" and "read plugins" for the lists of what is
+      # installed (GET /v1/clusters/{cluster}/providers and .../plugins), and
+      # "create plugins" for the install permission the backend asks core
+      # about before any Helm operation. backend/plugincr_test.go checks the
+      # list against the calls.
       permissions:
         - verb: read
-          resource: installed-extensions
+          resource: providers
+        - verb: read
+          resource: plugins
         - verb: create
           resource: plugins

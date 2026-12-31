@@ -15,7 +15,7 @@ The Hub plugin for [OpenEverest](https://github.com/openeverest/openeverest). It
 
   An unknown entry name opens a "not found" drawer over the list; any other unknown path shows an in-plugin "Page not found" view.
 - **Integrations** connect OpenEverest to an external system (today: monitoring). Their drawer shows the area, the MonitoringClass names the chart installs, how it runs (rendered by the provider or via its own controller), what providers must expose, and the external system's prerequisites.
-- **Backend-side join**: a single `/api/summary` call merges the hub catalog with the live `InstalledExtension` list so the UI does one round-trip.
+- **Backend-side join**: a single `/api/summary` call merges the hub catalog with the providers and plugins installed in the cluster, which core lists (`GET /v1/clusters/{cluster}/providers` and `GET /v1/clusters/{cluster}/plugins`), so the UI does one round-trip.
 - **Stale-tolerant**: the upstream catalog is cached in-memory; if GitHub becomes unreachable the last successful response is served with an `X-Hub-Stale: true` header. A failed fetch is remembered for a minute, so an install without internet access waits on upstream at most once a minute rather than on every request.
 - **Install from the UI.** OpenEverest admins get one-click install, upgrade and uninstall (on by default; operators can opt out) — see [One-click install, upgrade & uninstall](#one-click-install-upgrade--uninstall). Every catalog entry also shows a copy-pasteable `helm install …` / `helm upgrade …` command.
 - **Compatibility-aware.** Each release is checked against the OpenEverest running in the cluster, and the hub offers the newest release that works with it rather than the newest release — see [Compatibility](#compatibility).
@@ -111,7 +111,7 @@ For local development, set `INSTALLER_ENABLED=false` in `dev/.env` (this repo's 
 ### How it is gated
 
 - **Operator switch.** Only with `installer.enabled=true` (the default) does the chart create a ServiceAccount bound to `installer.clusterRole`. With it off, the pod has no Kubernetes rights to install anything and the endpoints refuse every request.
-- **Admins only.** Every request asks OpenEverest core, which validates the caller's token, whether the caller may install any plugin in the cluster: a self-access review (`POST /v1/self-access-reviews`) of the `createPlugin` operation for the cluster, with no plugin name. Only a `scope: all` answer — the `admin` role by default — lets the caller install, upgrade or uninstall. Core passes the backend a delegated user token narrowed to the permissions the Plugin CR declares, so the chart declares `create` on `plugins` (`spec.access.delegated.permissions`) for that token to carry it. When OpenEverest RBAC is disabled, every authenticated user counts as an admin, matching core. Cores without `createPlugin` (the endpoint missing, or the operation answered `NotImplemented` or `InvalidRequest`) are asked `GET /v1/permissions` instead; a core that serves neither authorizes nobody.
+- **Admins only.** Every request asks OpenEverest core, which validates the caller's token, whether the caller may install any plugin in the cluster: a self-access review (`POST /v1/self-access-reviews`) of the `createPlugin` operation for the cluster, with no plugin name. Only a `scope: all` answer — the `admin` role by default — lets the caller install, upgrade or uninstall. Core passes the backend a delegated user token narrowed to the permissions the Plugin CR declares, so the chart declares `create` on `plugins` (`spec.access.delegated.permissions`) for that token to carry it, besides the `read` on `providers` and on `plugins` that the lists of what is installed need. When OpenEverest RBAC is disabled, every authenticated user counts as an admin, matching core. Cores without `createPlugin` (the endpoint missing, or the operation answered `NotImplemented` or `InvalidRequest`) are asked `GET /v1/permissions` instead; a core that serves neither authorizes nobody.
 - **Catalog-only.** The UI sends `{type, name}` and, optionally, a version that must be a release of the entry's default channel in the hub catalog. The chart reference, release name and namespace come from the catalog too, so arbitrary charts cannot be deployed or removed.
 
 ### Behavior
@@ -224,8 +224,9 @@ docker build -t plugin-hub:dev .
             │                  │   hub/index.json  │
             │                  │                   │
             │                  └─► OpenEverest API │
-            │                      /v1/installed-  │
-            │                       extensions     │
+            │                      /v1/clusters/…/ │
+            │                      providers,      │
+            │                      plugins         │
             └──────────────────────────────────────┘
 ```
 
