@@ -4,3 +4,9 @@ description: Helm chart for the OpenEverest Plugin Hub — browse available plug
 type: application
 version: 0.1.2
 appVersion: "0.1.0"
+annotations:
+  # The OpenEverest release this Plugin Hub is built and tested for. Core's
+  # chart checks it before bundling Plugin Hub, and the catalog and Plugin Hub
+  # read it to decide which OpenEverest a release runs on. Move it when Plugin
+  # Hub is released for a new OpenEverest contract version.
+  openeverest.io/contract-version: 2.0.0
