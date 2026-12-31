@@ -143,6 +143,32 @@ export const mongodbEntry: CatalogEntry = {
   integration: null,
 };
 
+// On an OpenEverest that publishes a window, every stamped release is too old
+// and the older ones declare nothing, which makes them too old as well: no
+// release is offered, as for Valkey on 2.0.0-rc.1.
+export const tooOldUnstampedCompat: EntryCompatibility = {
+  channel: 'stable',
+  head: '0.3.1',
+  coreVersion: '2.0.0-rc.1',
+  releases: [
+    {
+      version: '0.3.1',
+      contractVersion: '2.0.0-alpha.2',
+      status: 'False',
+      reason: 'ExtensionTooOld',
+      message: 'was built for an older OpenEverest; update it to a release built for OpenEverest 2.0.0-rc.1 or later',
+    },
+    {
+      version: '0.2.2',
+      status: 'False',
+      reason: 'ExtensionTooOld',
+      message:
+        'does not declare the OpenEverest it was built for, so it predates contract stamping and was built for an ' +
+        'older OpenEverest; update it to a release built for OpenEverest 2.0.0-rc.1 or later',
+    },
+  ],
+};
+
 // Only the head is compatible-checked and it needs a newer OpenEverest.
 export const blockedCompat: EntryCompatibility = {
   ...mongodbCompat,
@@ -166,7 +192,8 @@ export const acknowledgedCompat: EntryCompatibility = {
   ],
 };
 
-// Only unstamped releases: allowed, with a notice.
+// Only unstamped releases, on an OpenEverest that publishes no window:
+// allowed, with a notice.
 export const undeclaredCompat: EntryCompatibility = {
   channel: 'stable',
   head: '0.8.0',

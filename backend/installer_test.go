@@ -7,19 +7,23 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openeverest/openeverest/api/v2/contract"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/cli"
 	kubefake "helm.sh/helm/v3/pkg/kube/fake"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -294,7 +298,7 @@ func TestResolveTarget(t *testing.T) {
 	want := installTarget{
 		Type: "plugin", Name: "plugin-metrics",
 		ChartRef: "oci://ghcr.io/openeverest/charts/plugin-metrics", Version: "0.2.2",
-		Releases: []catalogRelease{{Version: "0.2.2"}},
+		Releases: []catalogRelease{{Version: "0.2.2", stampUnknown: true}},
 		Release:  "metrics", Namespace: "monitoring",
 		RootObjectNames: []string{"plugin-metrics"},
 	}
@@ -577,6 +581,71 @@ func TestInstallerActionHandler(t *testing.T) {
 
 	rec, _ = call(errBadRequest{"9.9.9 is not a release"})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// Install now on Valkey 0.2.2, an unstamped release, on 2.0.0-rc.1 failed
+// in Helm with a 500. The hub must refuse it before Helm runs, with a 409 the
+// UI turns into "Install anyway", and still install it when acknowledged.
+func TestInstallRefusesUnstampedRelease(t *testing.T) {
+	fakeCore(t, reply(http.StatusOK, reviewScope("all")), nil)
+	t.Setenv(openeverestNamespaceEnv, "openeverest-system")
+
+	dir := t.TempDir()
+	unstamped := demoChart("0.2.2")
+	unstamped.Metadata.Name = "provider-valkey"
+	require.NoError(t, chartutil.SaveDir(unstamped, dir))
+	index, err := json.Marshal(extensionIndex{Extensions: []extensionSummary{
+		chartEntry("valkey", "provider", map[string]any{
+			"ref": filepath.Join(dir, "provider-valkey"), "version": "0.3.1", "head": "0.3.1",
+			"releases": []any{indexRelease("0.3.1", "2.0.0-alpha.2"), indexRelease("0.2.2", "")},
+		}),
+	}})
+	require.NoError(t, err)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(index)
+	}))
+	defer hub.Close()
+	cache := newCatalogCache(hub.URL, time.Minute)
+
+	cfg := memoryConfig(t)
+	rc1 := func(name string) *metav1.PartialObjectMetadata {
+		return crd(name, "2.0.0-rc.1", "2.0.0-rc.1", "2.0.0-rc.1")
+	}
+	inst := &installer{
+		enabled:    true,
+		settings:   cli.New(),
+		crds:       func() (crdGetter, error) { return fakeCRDs(rc1(providersCRD), rc1(backupClassesCRD)), nil },
+		helmConfig: func(string) (*action.Configuration, error) { return cfg, nil },
+	}
+	install := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/install", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer token")
+		rec := httptest.NewRecorder()
+		makeInstallerActionHandler(inst, cache, "install", inst.install)(rec, req)
+		return rec
+	}
+
+	rec := install(`{"type": "provider", "name": "valkey", "version": "0.2.2"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, true, body["incompatible"])
+	assert.Equal(t, contract.ReasonExtensionTooOld, body["reason"])
+	assert.NotContains(t, body, "recommended", "no release of valkey works with this core")
+	assert.Equal(t,
+		"valkey 0.2.2 does not declare the OpenEverest it was built for, so it predates contract stamping and was "+
+			"built for an older OpenEverest; update it to a release built for OpenEverest 2.0.0-rc.1 or later; this "+
+			"cluster runs OpenEverest 2.0.0-rc.1. No release of valkey supports OpenEverest 2.0.0-rc.1 yet.",
+		body["error"])
+	_, err = cfg.Releases.History("valkey")
+	require.ErrorIs(t, err, driver.ErrReleaseNotFound, "Helm never ran")
+
+	rec = install(`{"type": "provider", "name": "valkey", "version": "0.2.2", "acknowledgeIncompatible": true}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rel, err := cfg.Releases.Deployed("valkey")
+	require.NoError(t, err)
+	assert.Equal(t, "0.2.2", rel.Chart.Metadata.Version)
+	assert.Equal(t, acknowledgeValues("2.0.0-rc.1")["compatibility"], rel.Config["compatibility"])
 }
 
 func hubEntry() extensionSummary {

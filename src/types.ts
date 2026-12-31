@@ -189,8 +189,10 @@ export interface CatalogRelease {
 // Result of checking one release against the OpenEverest in the cluster.
 // True: works with it. False: does not; installing needs an acknowledgement,
 // unless OpenEverest already acknowledges it (an *Acknowledged reason), which
-// allows it with a notice. Unknown: cannot be checked (e.g. the release does
-// not declare it); allowed with a notice.
+// allows it with a notice. A release that declares no contract version is
+// False (ExtensionTooOld) on an OpenEverest that publishes the versions it
+// supports. Unknown: cannot be checked (e.g. the release declares nothing and
+// neither does OpenEverest); allowed with a notice.
 export interface ReleaseVerdict {
   version: string;
   contractVersion?: string;
