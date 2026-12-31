@@ -111,6 +111,9 @@ type installer struct {
 	// Dynamic client used for cluster-wide prerequisite discovery and
 	// provider-in-use checks. Tests replace it with a fake client.
 	dynamicClient func() (dynamic.Interface, error)
+	// releaseConfig builds the Helm configuration that reads a namespace's
+	// releases. Nil is actionConfig; tests replace it.
+	releaseConfig func(namespace string) (*action.Configuration, error)
 }
 
 func newInstaller() *installer {
@@ -976,24 +979,88 @@ func (i *installer) kubeClient() (dynamic.Interface, error) {
 // "<type>:<name>". It gives the UI the real chart version (the Plugin CR and
 // provider labels carry the app version, which can differ) and in-flight or
 // failed statuses that core does not expose.
+//
+// It reads the releases of the namespaces the installer works in (see
+// releaseNamespaces). A namespace whose releases can't be read is reported
+// in the error, and the entries of the other namespaces are still matched.
 func (i *installer) releasesFor(index extensionIndex) (map[string]releaseInfo, error) {
-	cfg, err := i.actionConfig("")
+	var (
+		configs = map[string]*action.Configuration{}
+		rels    []*release.Release
+		errs    []error
+	)
+	for _, namespace := range i.releaseNamespaces(index) {
+		cfg, listed, err := i.listReleases(namespace)
+		if err != nil {
+			if namespace != "" {
+				err = fmt.Errorf("namespace %s: %w", namespace, err)
+			}
+			errs = append(errs, err)
+			continue
+		}
+		configs[namespace] = cfg
+		rels = append(rels, listed...)
+	}
+	return i.matchReleases(configs, rels, index), errors.Join(errs...)
+}
+
+// releaseNamespaces lists, each once, the namespaces whose releases back
+// catalog entries: each entry's target namespace, where install, upgrade and
+// uninstall run (the catalog's install.helm.namespace, else the namespace
+// core runs in, "" when that is unknown), and for plugin-hub's own entry the
+// namespace of the release that runs this pod.
+func (i *installer) releaseNamespaces(index extensionIndex) []string {
+	var (
+		out  []string
+		seen = map[string]bool{}
+	)
+	add := func(namespace string) {
+		if !seen[namespace] {
+			seen[namespace] = true
+			out = append(out, namespace)
+		}
+	}
+	for _, ext := range index.Extensions {
+		t, err := targetFromEntry(ext)
+		if err != nil {
+			continue
+		}
+		if i.isSelf(t) {
+			if i.selfRelease != "" && i.selfNamespace != "" {
+				add(i.selfNamespace)
+			}
+			continue
+		}
+		add(t.Namespace)
+	}
+	return out
+}
+
+// listReleases lists every release in namespace, in any state, and returns
+// the Helm configuration that read them.
+func (i *installer) listReleases(namespace string) (*action.Configuration, []*release.Release, error) {
+	newConfig := i.releaseConfig
+	if newConfig == nil {
+		newConfig = i.actionConfig
+	}
+	cfg, err := newConfig(namespace)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	list := action.NewList(cfg)
-	list.AllNamespaces = true
 	list.StateMask = action.ListAll
 	rels, err := list.Run()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return i.matchReleases(cfg, rels, index), nil
+	return cfg, rels, nil
 }
 
 // matchReleases maps catalog entries to their releases in rels. plugin-hub's
 // own entry maps to the release that runs this pod, whatever its name.
-func (i *installer) matchReleases(cfg *action.Configuration, rels []*release.Release, index extensionIndex) map[string]releaseInfo {
+// configs holds, by namespace, the Helm configuration that read the
+// releases, for their history.
+func (i *installer) matchReleases(configs map[string]*action.Configuration, rels []*release.Release, index extensionIndex) map[string]releaseInfo {
 	byKey := map[string]*release.Release{}
 	for _, rel := range rels {
 		byKey[rel.Namespace+"/"+rel.Name] = rel
@@ -1017,7 +1084,7 @@ func (i *installer) matchReleases(cfg *action.Configuration, rels []*release.Rel
 				out[ext.Type+":"+ext.Name] = info
 				continue
 			}
-			if rel.Info != nil && rel.Info.Status == release.StatusFailed {
+			if cfg := configs[rel.Namespace]; cfg != nil && rel.Info != nil && rel.Info.Status == release.StatusFailed {
 				info.FailedInstall = failedFirstInstall(cfg, rel)
 			}
 			out[ext.Type+":"+ext.Name] = info
