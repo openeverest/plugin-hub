@@ -3,7 +3,9 @@ package main
 import (
 	"testing"
 
+	"github.com/openeverest/openeverest/api/v2/contract"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -61,6 +63,23 @@ func TestNewerReleases(t *testing.T) {
 		{Version: "0.2.0", Status: metav1.ConditionTrue},
 	}}
 	assert.Equal(t, []string{"0.2.0"}, versions(newerReleases(releases, "0.1.5", check)))
+}
+
+// plugin-hub's own chart carries no stamp yet, so its unstamped releases
+// stay offered as self-updates, while other unstamped plugins are not.
+func TestNewerReleasesOfUnstampedPluginHub(t *testing.T) {
+	plugins := clusterWindow{window: contract.Window{Min: "2.0.0-rc.1", Current: "2.0.0-rc.1"}, declared: true}
+	hub, err := targetFromEntry(hubEntry())
+	require.NoError(t, err)
+	hub.Releases = []catalogRelease{{Version: "0.6.0"}, {Version: "0.5.1"}, {Version: "0.5.0"}}
+
+	offered := newerReleases(hub.Releases, "0.5.1", checkFor(t, hub, plugins))
+	require.Len(t, offered, 1)
+	assert.Equal(t, "0.6.0", offered[0].Version)
+
+	other := hub
+	other.ChartRef = "oci://ghcr.io/openeverest/charts/plugin-metrics"
+	assert.Empty(t, newerReleases(other.Releases, "0.5.1", checkFor(t, other, plugins)))
 }
 
 func TestPickSelfUpdate(t *testing.T) {

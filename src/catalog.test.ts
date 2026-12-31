@@ -26,6 +26,7 @@ import {
   pmmIntegration,
   prometheusIntegration,
   providerEntry,
+  tooOldUnstampedCompat,
   undeclaredCompat,
 } from './__fixtures__/catalog';
 
@@ -108,6 +109,14 @@ describe('compatibility helpers', () => {
     expect(offeredVersion(acknowledged)).toBe('0.8.0');
     expect(incompatibleHead(acknowledged)).toBeUndefined();
     expect(compatibilityLabel(acknowledgedCompat.releases[0])).toBe('Incompatibility acknowledged');
+  });
+
+  it('offers no older unstamped release when every stamped one is too old', () => {
+    const tooOld = { ...mongodbEntry, compat: tooOldUnstampedCompat };
+    expect(offeredVersion(tooOld)).toBeNull();
+    expect(incompatibleHead(tooOld)?.version).toBe('0.3.1');
+    expect(compatibilityLabel(tooOldUnstampedCompat.releases[1])).toBe('Built for an older OpenEverest');
+    expect(noReleaseLabel(tooOld)).toBe('No release supports OpenEverest 2.0.0-rc.1 yet');
   });
 
   it('says when no release supports the OpenEverest in the cluster', () => {

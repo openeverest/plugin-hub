@@ -345,6 +345,145 @@ func TestClusterWindowCheck(t *testing.T) {
 	}
 }
 
+// The hub's verdict is core's check, except that a release without a stamp
+// does not work with an OpenEverest that publishes a window.
+func TestClusterWindowVerdict(t *testing.T) {
+	rc1 := clusterWindow{window: contract.Window{Min: "2.0.0-rc.1", Current: "2.0.0-rc.1"}, declared: true}
+	upgrading := clusterWindow{window: rc1.window, declared: true, partial: true}
+	tests := []struct {
+		name             string
+		window           clusterWindow
+		stamp            string
+		unstampedAllowed bool
+		status           metav1.ConditionStatus
+		reason           string
+	}{
+		{"stamped compatible", rc1, "2.0.0-rc.1", false, metav1.ConditionTrue, contract.ReasonSupported},
+		{"stamped too old", rc1, "2.0.0-alpha.2", false, metav1.ConditionFalse, contract.ReasonExtensionTooOld},
+		{"stamped too new", rc1, "2.1.0", false, metav1.ConditionFalse, contract.ReasonCoreTooOld},
+		{"unstamped", rc1, "", false, metav1.ConditionFalse, contract.ReasonExtensionTooOld},
+		{"unstamped while the CRDs disagree", upgrading, "", false, metav1.ConditionFalse, contract.ReasonExtensionTooOld},
+		{"invalid stamp", rc1, "latest", false, metav1.ConditionUnknown, contract.ReasonInvalidVersion},
+		{"plugin-hub's own unstamped chart", rc1, "", true, metav1.ConditionUnknown, contract.ReasonUnversioned},
+		{"plugin-hub's own stamped chart", rc1, "2.1.0", true, metav1.ConditionFalse, contract.ReasonCoreTooOld},
+		{"core without a window, stamped", clusterWindow{}, "2.0.0-rc.1", false, metav1.ConditionFalse, contract.ReasonCoreTooOld},
+		{"core without a window, unstamped", clusterWindow{}, "", false, metav1.ConditionUnknown, contract.ReasonUnversioned},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.window.verdict(tt.stamp, tt.unstampedAllowed)
+			assert.Equal(t, tt.status, got.Status)
+			assert.Equal(t, tt.reason, got.Reason)
+		})
+	}
+}
+
+func TestVerdictForUnstampedRelease(t *testing.T) {
+	rc1 := clusterWindow{window: contract.Window{Min: "2.0.0-rc.1", Current: "2.0.0-rc.1"}, declared: true}
+	tests := []struct {
+		name         string
+		window       clusterWindow
+		acknowledged bool
+		want         releaseVerdict
+	}{
+		{
+			name:   "core with a window",
+			window: rc1,
+			want: releaseVerdict{
+				Version: "0.2.2", Status: metav1.ConditionFalse, Reason: contract.ReasonExtensionTooOld,
+				Message: "does not declare the OpenEverest it was built for, so it predates contract stamping and " +
+					"was built for an older OpenEverest; update it to a release built for OpenEverest 2.0.0-rc.1 or later",
+			},
+		},
+		{
+			name:         "acknowledged by the core chart",
+			window:       rc1,
+			acknowledged: true,
+			want: releaseVerdict{
+				Version: "0.2.2", Status: metav1.ConditionFalse, Reason: contract.ReasonExtensionTooOldAcknowledged,
+				Message: "does not declare the OpenEverest it was built for, so it predates contract stamping and " +
+					"was built for an older OpenEverest; update it to a release built for OpenEverest 2.0.0-rc.1 or later; " +
+					"allowed anyway because the incompatibility was acknowledged",
+			},
+		},
+		{
+			name:   "core without a window",
+			window: clusterWindow{},
+			want: releaseVerdict{
+				Version: "0.2.2", Status: metav1.ConditionUnknown, Reason: contract.ReasonUnversioned,
+				Message: "does not declare the OpenEverest it was built for, so its compatibility cannot be checked",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, verdictFor("0.2.2", "", tt.window, tt.acknowledged, false))
+		})
+	}
+}
+
+func TestInstallable(t *testing.T) {
+	tests := []struct {
+		status metav1.ConditionStatus
+		reason string
+		want   bool
+	}{
+		{metav1.ConditionTrue, contract.ReasonSupported, true},
+		{metav1.ConditionFalse, contract.ReasonCoreTooOld, false},
+		{metav1.ConditionFalse, contract.ReasonExtensionTooOld, false},
+		{metav1.ConditionFalse, contract.ReasonCoreTooOldAcknowledged, true},
+		{metav1.ConditionFalse, contract.ReasonExtensionTooOldAcknowledged, true},
+		{metav1.ConditionUnknown, contract.ReasonUnversioned, true},
+		{metav1.ConditionUnknown, contract.ReasonInvalidVersion, true},
+		{metav1.ConditionUnknown, contract.ReasonCoreVersionSkew, true},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.status)+"/"+tt.reason, func(t *testing.T) {
+			assert.Equal(t, tt.want, installable(releaseVerdict{Status: tt.status, Reason: tt.reason}))
+		})
+	}
+}
+
+// A release older than one already too old for the cluster is too old as
+// well, stamp or no stamp: the hub must not offer it as the one that works.
+func TestNewestInstallable(t *testing.T) {
+	rc1 := clusterWindow{window: contract.Window{Min: "2.0.0-rc.1", Current: "2.0.0-rc.1"}, declared: true}
+	valkey := []catalogRelease{
+		{Version: "0.3.1", ContractVersion: "2.0.0-alpha.2"},
+		{Version: "0.3.0", ContractVersion: "2.0.0-alpha.2"},
+		{Version: "0.2.2"},
+		{Version: "0.2.1"},
+	}
+	tests := []struct {
+		name         string
+		releases     []catalogRelease
+		window       clusterWindow
+		acknowledged bool
+		skip         string
+		want         string
+	}{
+		{name: "every stamped release too old, older ones unstamped", releases: valkey, window: rc1, want: ""},
+		{name: "only unstamped releases", releases: valkey[2:], window: rc1, want: ""},
+		{
+			name:     "a compatible release above the unstamped ones",
+			releases: append([]catalogRelease{{Version: "0.4.0", ContractVersion: "2.0.0-rc.1"}}, valkey...),
+			window:   rc1, want: "0.4.0",
+		},
+		{
+			name:     "skipping the compatible release",
+			releases: append([]catalogRelease{{Version: "0.4.0", ContractVersion: "2.0.0-rc.1"}}, valkey...),
+			window:   rc1, skip: "0.4.0", want: "",
+		},
+		{name: "acknowledged by the core chart", releases: valkey, window: rc1, acknowledged: true, want: "0.3.1"},
+		{name: "core without a window", releases: valkey, window: clusterWindow{}, want: "0.2.2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, newestInstallable(verdicts(tt.releases, tt.window, tt.acknowledged, false), tt.skip))
+		})
+	}
+}
+
 // A release built against an unreleased OpenEverest must not name that build
 // as the version to install: nobody can install it.
 func TestVerdictForNamesOnlyReleasedCores(t *testing.T) {
@@ -361,7 +500,7 @@ func TestVerdictForNamesOnlyReleasedCores(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := verdictFor("1.0.0", tt.stamp, window, false)
+			got := verdictFor("1.0.0", tt.stamp, window, false, false)
 			assert.Equal(t, contract.ReasonCoreTooOld, got.Reason)
 			assert.Equal(t, tt.needs, got.Needs)
 		})
@@ -388,8 +527,8 @@ func TestClusterWindowCheckMatchesContractVectors(t *testing.T) {
 func TestChannelReleases(t *testing.T) {
 	legacy := chartChannel{Ref: "oci://example/chart", Version: "0.6.0"}
 	assert.Equal(t, "0.6.0", legacy.head())
-	assert.Equal(t, []catalogRelease{{Version: "0.6.0"}}, legacy.releases(),
-		"an index without releases[] offers the channel version, unstamped")
+	assert.Equal(t, []catalogRelease{{Version: "0.6.0", stampUnknown: true}}, legacy.releases(),
+		"an index without releases[] offers the channel version, whose stamp it does not know")
 
 	current := chartChannel{
 		Ref: "oci://example/chart", Version: "0.7.0", Head: "0.7.0",
@@ -466,18 +605,73 @@ func TestCompatibilityFor(t *testing.T) {
 		Message: "needs OpenEverest 2.2.0 or later", Needs: "2.2.0",
 	}, psmdb.Releases[0])
 	assert.Equal(t, metav1.ConditionTrue, psmdb.Releases[1].Status)
-	assert.Equal(t, contract.ReasonUnversioned, psmdb.Releases[2].Reason)
+	assert.Equal(t, metav1.ConditionFalse, psmdb.Releases[2].Status)
+	assert.Equal(t, contract.ReasonExtensionTooOld, psmdb.Releases[2].Reason, "an unstamped release predates the window")
 
 	tooNew := got.Extensions["provider:too-new"]
 	assert.Empty(t, tooNew.Recommended, "no release works with this cluster")
 	assert.Equal(t, "2.1.1", tooNew.Releases[1].Needs)
 
+	// An index without per-release data does not say whether the head is
+	// stamped: the catalog cannot check it, and the chart's stamp decides.
 	legacy := got.Extensions["plugin:legacy"]
-	assert.Equal(t, "0.3.0", legacy.Recommended, "unstamped releases are installable")
+	assert.Equal(t, "0.3.0", legacy.Recommended)
 	assert.Equal(t, []releaseVerdict{{
 		Version: "0.3.0", Status: metav1.ConditionUnknown, Reason: contract.ReasonUnversioned,
 		Message: contract.Message(contract.Result{Reason: contract.ReasonUnversioned}, "", contract.Window{}),
 	}}, legacy.Releases)
+}
+
+// The e2e report on 2.0.0-rc.1: when every stamped release is too old, the
+// hub offered an older, unstamped one as the newest release that works.
+func TestCompatibilityForOlderUnstampedReleases(t *testing.T) {
+	index := extensionIndex{Extensions: []extensionSummary{
+		chartEntry("valkey", "provider", map[string]any{
+			"ref": "oci://example/provider-valkey", "version": "0.3.1", "head": "0.3.1",
+			"releases": []any{indexRelease("0.3.1", "2.0.0-alpha.2"), indexRelease("0.2.2", "")},
+		}),
+		chartEntry("ducklake", "provider", map[string]any{
+			"ref": "oci://example/provider-ducklake", "version": "0.2.0", "head": "0.2.0",
+			"releases": []any{indexRelease("0.2.0", "2.0.0-rc.1"), indexRelease("0.1.2", "")},
+		}),
+	}}
+	rc1 := func(name string) *metav1.PartialObjectMetadata {
+		return crd(name, "2.0.0-rc.1", "2.0.0-rc.1", "2.0.0-rc.1")
+	}
+	got := compatibilityFor(index, readFake(t, rc1(providersCRD), rc1(backupClassesCRD)))
+
+	valkey := got.Extensions["provider:valkey"]
+	assert.Empty(t, valkey.Recommended)
+	require.Len(t, valkey.Releases, 2)
+	assert.Equal(t, contract.ReasonExtensionTooOld, valkey.Releases[0].Reason)
+	assert.Equal(t, metav1.ConditionFalse, valkey.Releases[1].Status)
+	assert.Equal(t, contract.ReasonExtensionTooOld, valkey.Releases[1].Reason)
+	assert.Contains(t, valkey.Releases[1].Message, "does not declare the OpenEverest it was built for")
+
+	assert.Equal(t, "0.2.0", got.Extensions["provider:ducklake"].Recommended)
+}
+
+// plugin-hub's own chart carries no stamp yet. The running hub must not
+// show its own entry as incompatible, nor stop offering its updates.
+func TestCompatibilityForPluginHubItself(t *testing.T) {
+	index := extensionIndex{Extensions: []extensionSummary{
+		chartEntry("plugin-hub", "plugin", map[string]any{
+			"ref": "oci://ghcr.io/openeverest/charts/plugin-hub", "version": "0.3.1", "head": "0.3.1",
+			"releases": []any{indexRelease("0.3.1", ""), indexRelease("0.3.0", "")},
+		}),
+		chartEntry("plugin-metrics", "plugin", map[string]any{
+			"ref": "oci://ghcr.io/openeverest/charts/plugin-metrics", "version": "0.2.0", "head": "0.2.0",
+			"releases": []any{indexRelease("0.2.0", "")},
+		}),
+	}}
+	got := compatibilityFor(index, readFake(t, crd(pluginsCRD, "2.0.0-rc.1", "2.0.0-rc.1", "2.0.0-rc.1")))
+
+	hub := got.Extensions["plugin:plugin-hub"]
+	assert.Equal(t, "0.3.1", hub.Recommended)
+	assert.Equal(t, metav1.ConditionUnknown, hub.Releases[0].Status)
+	assert.Equal(t, contract.ReasonUnversioned, hub.Releases[0].Reason)
+
+	assert.Empty(t, got.Extensions["plugin:plugin-metrics"].Recommended, "only plugin-hub's own chart is exempt")
 }
 
 func TestCompatibilityForCoreThatPredatesTheCheck(t *testing.T) {
@@ -570,7 +764,11 @@ func psmdbTarget(t *testing.T) installTarget {
 func checkFor(t *testing.T, target installTarget, w clusterWindow) compatCheck {
 	t.Helper()
 	acknowledged := w.acknowledgedByCore(target.RootObjectNames)
-	return compatCheck{window: w, checked: true, acknowledged: acknowledged, verdicts: verdicts(target.Releases, w, acknowledged)}
+	unstampedAllowed := isOwnChart(target.ChartRef)
+	return compatCheck{
+		window: w, checked: true, acknowledged: acknowledged, unstampedAllowed: unstampedAllowed,
+		verdicts: verdicts(target.Releases, w, acknowledged, unstampedAllowed),
+	}
 }
 
 func TestPickVersion(t *testing.T) {
@@ -588,7 +786,11 @@ func TestPickVersion(t *testing.T) {
 	}{
 		{name: "newest compatible release", check: checkFor(t, target, window), want: "0.7.0"},
 		{name: "head when it is compatible", check: checkFor(t, target, newCore), want: "0.8.0"},
-		{name: "unstamped releases are installable", check: checkFor(t, target, futureOnly), want: "0.6.0"},
+		{
+			name:  "the head, not an unstamped release, when every stamped one is too old",
+			check: checkFor(t, target, futureOnly), want: "0.8.0",
+		},
+		{name: "an unstamped release on a core without a window", check: checkFor(t, target, clusterWindow{}), want: "0.6.0"},
 		{name: "head when the cluster cannot be checked", check: compatCheck{}, want: "0.8.0"},
 		{name: "an explicit catalog release", requested: "0.8.0", check: checkFor(t, target, window), want: "0.8.0"},
 		{name: "an older catalog release", requested: "0.6.0", check: checkFor(t, target, window), want: "0.6.0"},
@@ -635,8 +837,48 @@ func TestAdmitChart(t *testing.T) {
 		assert.Nil(t, vals)
 	})
 
-	t.Run("unstamped is allowed", func(t *testing.T) {
-		vals, err := admitChart(target, "0.6.0", nil, check, false)
+	t.Run("unstamped is refused", func(t *testing.T) {
+		_, err := admitChart(target, "0.6.0", nil, check, false)
+		var incompatible errIncompatible
+		require.ErrorAs(t, err, &incompatible)
+		assert.Equal(t, contract.ReasonExtensionTooOld, incompatible.reason)
+		assert.Empty(t, incompatible.needs)
+		assert.Equal(t, "0.7.0", incompatible.recommended)
+		assert.Equal(t,
+			"percona-server-mongodb 0.6.0 does not declare the OpenEverest it was built for, so it predates contract "+
+				"stamping and was built for an older OpenEverest; update it to a release built for OpenEverest 2.0.0 "+
+				"or later; this cluster runs OpenEverest 2.1.0. The newest release that works with it is 0.7.0.",
+			err.Error())
+	})
+
+	t.Run("unstamped is allowed on a core without a window", func(t *testing.T) {
+		vals, err := admitChart(target, "0.6.0", nil, checkFor(t, target, clusterWindow{}), false)
+		require.NoError(t, err)
+		assert.Nil(t, vals)
+	})
+
+	t.Run("unstamped installed anyway", func(t *testing.T) {
+		core := providerWindow(t, crd(providersCRD, "2.0.0", "2.1.0", "2.1.0"), crd(backupClassesCRD, "2.0.0", "2.1.0", "2.1.0"))
+		vals, err := admitChart(target, "0.6.0", nil, checkFor(t, target, core), true)
+		require.NoError(t, err)
+		assert.Equal(t, acknowledgeValues("2.1.0"), vals)
+	})
+
+	t.Run("unstamped acknowledged by the core chart", func(t *testing.T) {
+		list := "percona-server-mongodb@2.1.0"
+		acknowledged := providerWindow(t,
+			acknowledging(crd(providersCRD, "2.0.0", "2.1.0", "2.1.0"), list),
+			acknowledging(crd(backupClassesCRD, "2.0.0", "2.1.0", "2.1.0"), list))
+		vals, err := admitChart(target, "0.6.0", nil, checkFor(t, target, acknowledged), false)
+		require.NoError(t, err)
+		assert.Nil(t, vals)
+	})
+
+	t.Run("plugin-hub's own unstamped chart is allowed", func(t *testing.T) {
+		hub, err := targetFromEntry(hubEntry())
+		require.NoError(t, err)
+		plugins := clusterWindow{window: window.window, declared: true, coreVersion: "2.1.0"}
+		vals, err := admitChart(hub, "0.1.3", nil, checkFor(t, hub, plugins), false)
 		require.NoError(t, err)
 		assert.Nil(t, vals)
 	})

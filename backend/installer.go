@@ -114,6 +114,10 @@ type installer struct {
 	// releaseConfig builds the Helm configuration that reads a namespace's
 	// releases. Nil is actionConfig; tests replace it.
 	releaseConfig func(namespace string) (*action.Configuration, error)
+	// helmConfig builds the Helm configuration that installs, upgrades and
+	// uninstalls in a namespace. Nil builds one for the cluster; tests
+	// replace it.
+	helmConfig func(namespace string) (*action.Configuration, error)
 }
 
 func newInstaller() *installer {
@@ -150,6 +154,9 @@ func (i *installer) actionConfig(namespace string) (*action.Configuration, error
 	if namespace == "" {
 		return nil, errors.New("the namespace OpenEverest runs in is unknown: set openeverest.namespace (" +
 			openeverestNamespaceEnv + "), or " + podNamespaceEnv)
+	}
+	if i.helmConfig != nil {
+		return i.helmConfig(namespace)
 	}
 	flags := genericclioptions.NewConfigFlags(false)
 	flags.Namespace = &namespace
@@ -563,11 +570,16 @@ func toReleaseInfo(rel *release.Release) releaseInfo {
 // as a subchart plugin-hub runs in its parent's release, whose name and
 // namespace differ from the catalog's.
 func (i *installer) isSelf(t installTarget) bool {
-	if chartName(t.ChartRef) == selfChartName {
+	if isOwnChart(t.ChartRef) {
 		return true
 	}
 	return i.selfRelease != "" && t.Release == i.selfRelease &&
 		(i.selfNamespace == "" || t.Namespace == i.selfNamespace)
+}
+
+// isOwnChart reports whether ref is plugin-hub's own chart.
+func isOwnChart(ref string) bool {
+	return chartName(ref) == selfChartName
 }
 
 // chartName is the last path element of a chart reference, without a tag or
@@ -636,7 +648,11 @@ func (i *installer) compatCheck(ctx context.Context, t installTarget) (compatChe
 		return compatCheck{}, nil
 	}
 	acknowledged := w.acknowledgedByCore(t.RootObjectNames)
-	return compatCheck{window: w, checked: true, acknowledged: acknowledged, verdicts: verdicts(t.Releases, w, acknowledged)}, nil
+	unstampedAllowed := isOwnChart(t.ChartRef)
+	return compatCheck{
+		window: w, checked: true, acknowledged: acknowledged, unstampedAllowed: unstampedAllowed,
+		verdicts: verdicts(t.Releases, w, acknowledged, unstampedAllowed),
+	}, nil
 }
 
 // prepareChart picks the release to install, pulls it and checks its stamp.

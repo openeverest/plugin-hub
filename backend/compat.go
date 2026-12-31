@@ -9,13 +9,16 @@
 //
 // The check runs twice: on the catalog, to offer the newest release that
 // works rather than the newest one, and on the chart actually pulled before
-// Helm runs, since that Chart.yaml is the authoritative stamp. Unstamped
-// releases (every chart published before stamping existed) are allowed with a
-// notice. Only a failed check blocks, and an admin can still install anyway,
-// which is recorded in the Helm values so the chart's own render-time check
-// and core's admission accept it. When the CRDs cannot be read, the catalog
-// offers channel heads as it did before checks existed, while install and
-// upgrade fail rather than run unchecked.
+// Helm runs, since that Chart.yaml is the authoritative stamp. A release
+// without a stamp (every chart published before stamping existed) does not
+// work with an OpenEverest that publishes a window, and is reported as built
+// for an older one (see verdict); on an OpenEverest that publishes none, it is
+// what that OpenEverest was built for, and is allowed with a notice. Only a
+// failed check blocks, and an admin can still install anyway, which is
+// recorded in the Helm values so the chart's own render-time check and core's
+// admission accept it. When the CRDs cannot be read, the catalog offers
+// channel heads as it did before checks existed, while install and upgrade
+// fail rather than run unchecked.
 //
 // An acknowledgement names the OpenEverest release it was given on, and holds
 // while that release is within what the core CRDs publish: no older than their
@@ -215,6 +218,46 @@ func (w clusterWindow) check(stamp string) contract.Result {
 	}
 }
 
+// verdict is the hub's decision on a stamp: core's check, except for a
+// release that declares no contract version on an OpenEverest that publishes
+// a window.
+//
+// contract.Check reports such a release Unknown (Unversioned), but where core
+// enforces the contract, only True or an acknowledgement lets an extension
+// through: its startup gate (api/contract/gate, Decide) holds such a build,
+// and its v1-to-v2 tool rejects such a release under RuleContract because it
+// "predates contract stamping". The hub agrees, so the release is reported
+// False with ExtensionTooOld: it was built before the releases this window
+// serves, and targets APIs that this OpenEverest may no longer serve. It
+// stays listed as incompatible, is never offered as the release that works,
+// and installs only when acknowledged, by the admin or in the core chart's
+// list. On an OpenEverest that publishes no window it stays Unknown, and
+// installable with a notice: there it is what the cluster runs.
+//
+// unstampedAllowed keeps the Unknown verdict for plugin-hub's own entry. Its
+// chart carries no stamp yet, so the missing stamp says nothing about its
+// age; the core chart bundles it anyway (core's bundled-compat-check warns
+// about an unstamped dependency but bundles it); and the hub never installs
+// or upgrades itself through the generic path. Without the exemption the
+// running hub would list itself as incompatible and offer itself no update.
+func (w clusterWindow) verdict(stamp string, unstampedAllowed bool) contract.Result {
+	r := w.check(stamp)
+	if r.Reason == contract.ReasonUnversioned && w.declared && !unstampedAllowed {
+		return contract.Result{Status: metav1.ConditionFalse, Reason: contract.ReasonExtensionTooOld}
+	}
+	return r
+}
+
+// describe is contract.Message for a verdict, which also says when a release
+// is too old because it declares no contract version at all.
+func describe(r contract.Result, stamp string, w contract.Window) string {
+	msg := contract.Message(r, stamp, w)
+	if stamp == "" && (r.Reason == contract.ReasonExtensionTooOld || r.Reason == contract.ReasonExtensionTooOldAcknowledged) {
+		msg = "does not declare the OpenEverest it was built for, so it predates contract stamping and " + msg
+	}
+	return msg
+}
+
 // acknowledgementHolds reports whether an acknowledgement naming the core
 // release ack holds on every CRD of the window.
 func (w clusterWindow) acknowledgementHolds(ack string) bool {
@@ -293,6 +336,10 @@ type catalogRelease struct {
 	// MinChartVersion is the oldest chart of the extension that can run this
 	// release's image; plugin-hub uses it to update its image in place.
 	MinChartVersion string `json:"minChartVersion,omitempty"`
+	// stampUnknown is set when the index predates per-release data, so it
+	// does not say whether the release is stamped: the catalog cannot check
+	// it, and only the chart's own stamp decides at install.
+	stampUnknown bool
 }
 
 type chartChannel struct {
@@ -311,13 +358,13 @@ func (c chartChannel) head() string {
 }
 
 // releases lists the channel's releases newest first. An index that predates
-// per-release data only knows the head, which then counts as unstamped.
+// per-release data only knows the head, whose stamp it does not know.
 func (c chartChannel) releases() []catalogRelease {
 	if len(c.Releases) > 0 {
 		return c.Releases
 	}
 	if h := c.head(); h != "" {
-		return []catalogRelease{{Version: h}}
+		return []catalogRelease{{Version: h, stampUnknown: true}}
 	}
 	return nil
 }
@@ -334,9 +381,10 @@ type releaseVerdict struct {
 	Version         string `json:"version"`
 	ContractVersion string `json:"contractVersion,omitempty"`
 	// Status is True (works with this OpenEverest), False (does not) or
-	// Unknown (cannot be checked; allowed with a notice). A release that does
-	// not work but is acknowledged stays False, with an Acknowledged reason,
-	// and is allowed with a notice too.
+	// Unknown (cannot be checked; allowed with a notice). A release without a
+	// stamp is False, ExtensionTooOld, on an OpenEverest that publishes a
+	// window. A release that does not work but is acknowledged stays False,
+	// with an Acknowledged reason, and is allowed with a notice too.
 	Status  metav1.ConditionStatus `json:"status"`
 	Reason  string                 `json:"reason"`
 	Message string                 `json:"message"`
@@ -345,9 +393,10 @@ type releaseVerdict struct {
 }
 
 // verdictFor checks one release. acknowledged is whether the core chart
-// acknowledges the extension.
-func verdictFor(version, stamp string, w clusterWindow, acknowledged bool) releaseVerdict {
-	r := w.check(stamp)
+// acknowledges the extension, unstampedAllowed whether a release without a
+// stamp is allowed (see clusterWindow.verdict).
+func verdictFor(version, stamp string, w clusterWindow, acknowledged, unstampedAllowed bool) releaseVerdict {
+	r := w.verdict(stamp, unstampedAllowed)
 	if acknowledged && r.Status == metav1.ConditionFalse {
 		r = contract.Acknowledge(r)
 	}
@@ -356,7 +405,7 @@ func verdictFor(version, stamp string, w clusterWindow, acknowledged bool) relea
 		ContractVersion: stamp,
 		Status:          r.Status,
 		Reason:          r.Reason,
-		Message:         contract.Message(r, stamp, w.window),
+		Message:         describe(r, stamp, w.window),
 	}
 	if (r.Reason == contract.ReasonCoreTooOld || r.Reason == contract.ReasonCoreTooOldAcknowledged) &&
 		!contract.IsDevelopment(stamp) {
@@ -365,17 +414,18 @@ func verdictFor(version, stamp string, w clusterWindow, acknowledged bool) relea
 	return v
 }
 
-func verdicts(releases []catalogRelease, w clusterWindow, acknowledged bool) []releaseVerdict {
+func verdicts(releases []catalogRelease, w clusterWindow, acknowledged, unstampedAllowed bool) []releaseVerdict {
 	out := make([]releaseVerdict, 0, len(releases))
 	for _, r := range releases {
-		out = append(out, verdictFor(r.Version, r.ContractVersion, w, acknowledged))
+		out = append(out, verdictFor(r.Version, r.ContractVersion, w, acknowledged, unstampedAllowed || r.stampUnknown))
 	}
 	return out
 }
 
 // installable reports whether a release may be installed without an explicit
 // acknowledgement: it works with the cluster, it cannot be checked, or the
-// core chart acknowledges it.
+// core chart acknowledges it. A release without a stamp cannot be checked
+// only on an OpenEverest that publishes no window (see clusterWindow.verdict).
 func installable(v releaseVerdict) bool {
 	return v.Status != metav1.ConditionFalse || isAcknowledged(v.Reason)
 }
@@ -444,7 +494,7 @@ func compatibilityFor(index extensionIndex, crds coreCRDs) compatibilityResponse
 		if err != nil {
 			continue
 		}
-		vs := verdicts(channel.releases(), w, w.acknowledgedByCore(rootObjectNames(ext)))
+		vs := verdicts(channel.releases(), w, w.acknowledgedByCore(rootObjectNames(ext)), isOwnChart(channel.Ref))
 		out.Extensions[ext.Type+":"+ext.Name] = entryCompatibility{
 			Channel:     name,
 			Head:        channel.head(),
@@ -514,7 +564,10 @@ type compatCheck struct {
 	checked bool
 	// acknowledged is whether the core chart acknowledges the extension.
 	acknowledged bool
-	verdicts     []releaseVerdict
+	// unstampedAllowed is whether a release without a stamp is allowed: for
+	// plugin-hub's own entry only (see clusterWindow.verdict).
+	unstampedAllowed bool
+	verdicts         []releaseVerdict
 }
 
 // pickVersion resolves the release to install: the requested one, which must
@@ -548,25 +601,25 @@ func admitChart(t installTarget, version string, annotations map[string]string, 
 		return nil, nil
 	}
 	stamp := annotations[contract.VersionAnnotation]
-	r := c.window.check(stamp)
+	r := c.window.verdict(stamp, c.unstampedAllowed)
 	switch r.Status {
 	case metav1.ConditionTrue:
 		return nil, nil
 	case metav1.ConditionUnknown:
-		log.Printf("installer: %s %s %s", t.Name, version, contract.Message(r, stamp, c.window.window))
+		log.Printf("installer: %s %s %s", t.Name, version, describe(r, stamp, c.window.window))
 		return nil, nil
 	}
 	if c.acknowledged {
 		// The chart's own check and core's admission read the same list on
 		// the CRDs, so there is nothing to record.
 		log.Printf("installer: %s %s %s in %s", t.Name, version,
-			contract.Message(contract.Acknowledge(r), stamp, c.window.window), contract.AcknowledgedExtensionsAnnotation)
+			describe(contract.Acknowledge(r), stamp, c.window.window), contract.AcknowledgedExtensionsAnnotation)
 		return nil, nil
 	}
 	if acknowledge {
 		return acknowledgeIncompatible(t, version, r, stamp, c.window)
 	}
-	v := verdictFor(version, stamp, c.window, false)
+	v := verdictFor(version, stamp, c.window, false, c.unstampedAllowed)
 	msg := fmt.Sprintf("%s %s %s", t.Name, version, v.Message)
 	if c.window.coreVersion != "" {
 		msg += fmt.Sprintf("; this cluster runs OpenEverest %s", c.window.coreVersion)
@@ -586,7 +639,7 @@ func admitChart(t installTarget, version string, annotations map[string]string, 
 // the contract.
 func acknowledgeIncompatible(t installTarget, version string, r contract.Result, stamp string,
 	w clusterWindow) (map[string]any, error) {
-	msg := contract.Message(contract.Acknowledge(r), stamp, w.window)
+	msg := describe(contract.Acknowledge(r), stamp, w.window)
 	if !w.declared {
 		// An OpenEverest without a window checks nothing, so there is
 		// nothing to record.
@@ -601,7 +654,7 @@ func acknowledgeIncompatible(t installTarget, version string, r contract.Result,
 			"%s %s %s, and cannot be installed anyway: an acknowledgement names the OpenEverest release, and the "+
 				"CustomResourceDefinitions of this OpenEverest do not agree on one (label %s); retry once its install "+
 				"or upgrade completes",
-			t.Name, version, contract.Message(r, stamp, w.window), contract.CoreVersionKey)}
+			t.Name, version, describe(r, stamp, w.window), contract.CoreVersionKey)}
 	}
 	log.Printf("installer: %s %s %s on OpenEverest %s", t.Name, version, msg, w.coreVersion)
 	return acknowledgeValues(w.coreVersion), nil
