@@ -3,7 +3,7 @@ module github.com/openeverest/plugin-hub/backend
 go 1.27.1
 
 require (
-	github.com/openeverest/openeverest/api/v2 v2.0.0-20261230122801-e766878e5a8b
+	github.com/openeverest/openeverest/api/v2 v2.0.0-rc.1
 	github.com/stretchr/testify v1.12.1
 	helm.sh/helm/v3 v3.22.1
 	k8s.io/api v0.37.4

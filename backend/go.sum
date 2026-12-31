@@ -216,8 +216,8 @@ github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8
 github.com/opencontainers/go-digest v1.0.0/go.mod h1:0JzlMkj0TRzQZfJkVvzbP0HBR3IKzErnv2BNG4W4MAM=
 github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJwooC2xJA040=
 github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
-github.com/openeverest/openeverest/api/v2 v2.0.0-20261230122801-e766878e5a8b h1:0bhzSJY3SDhsGcNCZsTHx2za4Ovs4yopaROFs0no1zQ=
-github.com/openeverest/openeverest/api/v2 v2.0.0-20261230122801-e766878e5a8b/go.mod h1:n4nJhW8kyBKhvf32hmxC4hTazyYRcPwhfEHotPrWsSo=
+github.com/openeverest/openeverest/api/v2 v2.0.0-rc.1 h1:PHVP+auuvXVxVmAOeSFC/Sc2PoFcO0P3OPwUbXOSZig=
+github.com/openeverest/openeverest/api/v2 v2.0.0-rc.1/go.mod h1:n4nJhW8kyBKhvf32hmxC4hTazyYRcPwhfEHotPrWsSo=
 github.com/peterbourgon/diskv v2.0.1+incompatible h1:UBdAOUP5p4RWqPBg048CAvpKN+vxiaj6gdUUzhl4XmI=
 github.com/peterbourgon/diskv v2.0.1+incompatible/go.mod h1:uqqh8zWWbv1HBMNONnaR/tNboyR3/BZd58JJSHlUSCU=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
