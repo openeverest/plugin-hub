@@ -528,7 +528,7 @@ func TestFailedFirstInstallIgnoresOtherNamespaces(t *testing.T) {
 	other := revision(1, release.StatusDeployed)
 	other.Namespace = "elsewhere"
 	require.NoError(t, cfg.Releases.Create(other))
-	// Like the release list, which spans every namespace.
+	// A configuration that reads every namespace.
 	mem.SetNamespace("")
 
 	assert.True(t, failedFirstInstall(cfg, revision(1, release.StatusFailed)))
@@ -607,11 +607,11 @@ func TestInstallerRecognisesItselfAsSubchart(t *testing.T) {
 	assert.Equal(t, map[string]releaseInfo{"plugin:plugin-hub": {
 		Release: "everest", Namespace: "openeverest-system", Status: "deployed",
 		ChartVersion: "0.1.2", AppVersion: "0.1.0",
-	}}, inst.matchReleases(memoryConfig(t), rels, index))
+	}}, inst.matchReleases(nil, rels, index))
 
 	// Without the chart's versions, the core chart's must not be reported.
 	inst.selfChartVersion, inst.selfAppVersion = "", ""
-	got := inst.matchReleases(memoryConfig(t), rels, index)["plugin:plugin-hub"]
+	got := inst.matchReleases(nil, rels, index)["plugin:plugin-hub"]
 	assert.Empty(t, got.ChartVersion)
 	assert.Empty(t, got.AppVersion)
 }
@@ -628,7 +628,7 @@ func TestInstallerRecognisesItselfStandalone(t *testing.T) {
 	assert.Equal(t, map[string]releaseInfo{"plugin:plugin-hub": {
 		Release: "hub", Namespace: "tools", Status: "deployed",
 		ChartVersion: "0.1.1", AppVersion: "app-0.1.1",
-	}}, inst.matchReleases(memoryConfig(t), rels, index))
+	}}, inst.matchReleases(nil, rels, index))
 }
 
 func TestInstallerMarksUnrelatedReleaseAsOwnershipConflict(t *testing.T) {
@@ -640,9 +640,109 @@ func TestInstallerMarksUnrelatedReleaseAsOwnershipConflict(t *testing.T) {
 	t.Setenv(podNamespaceEnv, "openeverest-system")
 	rel := deployedRelease("demo", "openeverest-system", "unrelated", "1.0.0")
 
-	releases := (&installer{}).matchReleases(memoryConfig(t), []*release.Release{rel}, index)
+	releases := (&installer{}).matchReleases(nil, []*release.Release{rel}, index)
 	require.Contains(t, releases, "provider:demo")
 	assert.Contains(t, releases["provider:demo"].OwnershipConflict, "manage it with helm directly")
+}
+
+// fakeReleaseConfigs returns a releaseConfig that serves, for each namespace,
+// a Helm configuration holding that namespace's releases, and the namespaces
+// asked for. An unknown namespace has no releases; "" fails like
+// actionConfig does.
+func fakeReleaseConfigs(t *testing.T, byNamespace map[string][]*release.Release) (func(string) (*action.Configuration, error), func() []string) {
+	t.Helper()
+	var asked []string
+	return func(namespace string) (*action.Configuration, error) {
+		asked = append(asked, namespace)
+		if namespace == "" {
+			return (&installer{}).actionConfig(namespace)
+		}
+		cfg := memoryConfig(t)
+		for _, rel := range byNamespace[namespace] {
+			require.NoError(t, cfg.Releases.Create(rel))
+		}
+		return cfg, nil
+	}, func() []string { return asked }
+}
+
+// releasesFor reads the namespaces installs go to: the core namespace for an
+// entry that names none, the catalog's namespace otherwise, and the hub's own
+// release's (#74).
+func TestReleasesForListsTheNamespacesExtensionsInstallInto(t *testing.T) {
+	setCoreEnv(t, "", "", "openeverest-system")
+	demoRef := map[string]any{"ref": "oci://example.test/charts/demo", "version": "1.0.0"}
+	tools := chartEntry("tools-plugin", "plugin", map[string]any{
+		"ref": "oci://example.test/charts/tools-plugin", "version": "0.2.0",
+	})
+	tools.Install = map[string]any{"helm": map[string]any{"namespace": "tools"}}
+	failed := chartEntry("broken", "provider", map[string]any{
+		"ref": "oci://example.test/charts/broken", "version": "0.1.0",
+	})
+	index := extensionIndex{Extensions: []extensionSummary{
+		chartEntry("demo", "provider", demoRef), tools, failed, hubEntry(),
+	}}
+	failedRel := deployedRelease("broken", "openeverest-system", "broken", "0.1.0")
+	failedRel.Info.Status = release.StatusFailed
+	newConfig, asked := fakeReleaseConfigs(t, map[string][]*release.Release{
+		"openeverest-system": {
+			deployedRelease("demo", "openeverest-system", "demo", "1.0.0"),
+			deployedRelease("openeverest", "openeverest-system", "openeverest", "2.0.0"),
+			failedRel,
+		},
+		"tools": {deployedRelease("tools-plugin", "tools", "tools-plugin", "0.2.0")},
+		// Not a namespace the hub installs into: never read.
+		"elsewhere": {deployedRelease("demo", "elsewhere", "demo", "0.9.0")},
+	})
+	inst := &installer{selfRelease: "openeverest", selfNamespace: "openeverest-system",
+		selfChartVersion: "0.5.1", selfAppVersion: "0.5.1", releaseConfig: newConfig}
+
+	got, err := inst.releasesFor(index)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"openeverest-system", "tools"}, asked())
+	assert.Equal(t, map[string]releaseInfo{
+		"provider:demo": {
+			Release: "demo", Namespace: "openeverest-system", Status: "deployed",
+			ChartVersion: "1.0.0", AppVersion: "app-1.0.0",
+		},
+		"plugin:tools-plugin": {
+			Release: "tools-plugin", Namespace: "tools", Status: "deployed",
+			ChartVersion: "0.2.0", AppVersion: "app-0.2.0",
+		},
+		"provider:broken": {
+			Release: "broken", Namespace: "openeverest-system", Status: "failed",
+			ChartVersion: "0.1.0", AppVersion: "app-0.1.0", FailedInstall: true,
+		},
+		"plugin:plugin-hub": {
+			Release: "openeverest", Namespace: "openeverest-system", Status: "deployed",
+			ChartVersion: "0.5.1", AppVersion: "0.5.1",
+		},
+	}, got)
+}
+
+// Without a namespace for core, the entries that install there can't be
+// matched, which is reported; the others still are.
+func TestReleasesForReportsAnUnknownCoreNamespace(t *testing.T) {
+	setCoreEnv(t, "", "", "")
+	tools := chartEntry("tools-plugin", "plugin", map[string]any{
+		"ref": "oci://example.test/charts/tools-plugin", "version": "0.2.0",
+	})
+	tools.Install = map[string]any{"helm": map[string]any{"namespace": "tools"}}
+	index := extensionIndex{Extensions: []extensionSummary{
+		chartEntry("demo", "provider", map[string]any{"ref": "oci://example.test/charts/demo", "version": "1.0.0"}),
+		tools,
+	}}
+	newConfig, asked := fakeReleaseConfigs(t, map[string][]*release.Release{
+		"tools": {deployedRelease("tools-plugin", "tools", "tools-plugin", "0.2.0")},
+	})
+
+	got, err := (&installer{releaseConfig: newConfig}).releasesFor(index)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "openeverest.namespace")
+	assert.Equal(t, []string{"", "tools"}, asked())
+	assert.Equal(t, map[string]releaseInfo{"plugin:tools-plugin": {
+		Release: "tools-plugin", Namespace: "tools", Status: "deployed",
+		ChartVersion: "0.2.0", AppVersion: "app-0.2.0",
+	}}, got)
 }
 
 func TestInstallerRefusesToModifyItselfAsSubchart(t *testing.T) {
